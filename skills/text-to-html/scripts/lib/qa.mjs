@@ -31,7 +31,7 @@ function contactSheetHtml(viewports) {
 <main>${cards}</main></html>\n`;
 }
 
-async function settlePage(page, timeoutMs) {
+export async function settlePage(page, timeoutMs) {
   await page.waitForFunction(async () => {
     const images = [...document.images];
     await Promise.all(images.map((image) => image.complete
@@ -89,7 +89,7 @@ async function visualFingerprint(page, screenshot) {
   }, `data:image/png;base64,${screenshot.toString("base64")}`);
 }
 
-async function inspectActiveSlide(page) {
+export async function inspectActiveSlide(page) {
   return page.evaluate(() => {
     const slide = document.querySelector(".pptx-slide.is-active");
     if (!slide) return { slideId: null, findings: [{ code: "E_SLIDE_HIDDEN", message: "No active slide" }], components: [] };

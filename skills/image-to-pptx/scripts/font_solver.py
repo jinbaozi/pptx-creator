@@ -20,6 +20,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, Iterable
 
+from PIL import features
 from PIL import Image, ImageDraw, ImageFont
 
 try:  # The requirements file pins this dependency in production.
@@ -71,13 +72,13 @@ def _stable_text(value: Any) -> str:
     return str(value or "").strip()
 
 
-def _font_files() -> tuple[list[tuple[Path, str, str, int, str]], dict[str, Any]]:
+def _font_files() -> tuple[list[tuple[Path, int, str, str, int, str]], dict[str, Any]]:
     command = shutil.which("fc-list")
     if not command:
         raise RuntimeError("fontconfig fc-list is not available on PATH")
     try:
         result = subprocess.run(
-            [command, "--format=%{file}\t%{family}\t%{style}\t%{weight}\t%{charset}\n"],
+            [command, "--format=%{file}\t%{family}\t%{style}\t%{weight}\t%{charset}\t%{index}\n"],
             capture_output=True,
             text=True,
             check=False,
@@ -87,10 +88,10 @@ def _font_files() -> tuple[list[tuple[Path, str, str, int, str]], dict[str, Any]
         raise RuntimeError(f"cannot enumerate system fonts: {error}") from error
     if result.returncode != 0:
         raise RuntimeError(result.stderr.strip() or "fontconfig font enumeration failed")
-    entries: dict[Path, tuple[str, str, int, str]] = {}
+    entries: dict[tuple[Path, int], tuple[str, str, int, str]] = {}
     for line in result.stdout.splitlines():
-        fields = line.split("\t", 4)
-        if len(fields) != 5:
+        fields = line.split("\t", 5)
+        if len(fields) != 6:
             continue
         path = Path(fields[0].strip())
         if not path.is_file() or path.suffix.lower() not in {".ttf", ".otf", ".ttc", ".otc"}:
@@ -102,8 +103,17 @@ def _font_files() -> tuple[list[tuple[Path, str, str, int, str]], dict[str, Any]
         except ValueError:
             fc_weight = 80
         weight = 700 if fc_weight >= 180 else 600 if fc_weight >= 120 else 500 if fc_weight >= 100 else 400
-        entries[path] = (family, subfamily, weight, fields[4])
-    paths = [(path, *entries[path]) for path in sorted(entries)]
+        try:
+            face_index = int(fields[5])
+        except ValueError:
+            continue
+        # Fontconfig encodes named variable instances in the upper bits.
+        # FreeType and fontTools share the collection index in the low bits;
+        # named instances need explicit axes before they can be measured.
+        if face_index < 0 or face_index >> 16:
+            continue
+        entries[(path, face_index)] = (family, subfamily, weight, fields[4])
+    paths = [(path, index, *entries[(path, index)]) for path, index in sorted(entries)]
     if not paths:
         raise RuntimeError("fontconfig reported no readable fonts")
     return paths, {"command": command, "status": "available", "version": "fontconfig"}
@@ -156,13 +166,13 @@ def _charset_flags(value: str) -> dict[str, bool]:
     return {"latin": bool(latin), "han": bool(han), "digits": len(digit_codes) == 10}
 
 
-def _fontconfig_face(path: Path) -> tuple[str, str, int, set[int]]:
+def _fontconfig_face(path: Path, face_index: int = 0) -> tuple[str, str, int, set[int]]:
     command = shutil.which("fc-query")
     if not command:
         return path.stem, "Regular", 400, set()
     try:
         result = subprocess.run(
-            [command, "--format=%{family}\n%{style}\n%{weight}\n%{charset}\n", str(path)],
+            [command, f"--index={face_index}", "--format=%{family}\n%{style}\n%{weight}\n%{charset}\n", str(path)],
             capture_output=True,
             text=True,
             check=False,
@@ -190,11 +200,11 @@ def _coverage(cmap: set[int]) -> dict[str, bool]:
     }
 
 
-def _face_record(path: Path, parse_fonttools: bool = True) -> tuple[dict[str, Any], set[int]] | None:
+def _face_record(path: Path, parse_fonttools: bool = True, face_index: int = 0) -> tuple[dict[str, Any], set[int]] | None:
     digest = _digest(path)
     if TTFont is not None and parse_fonttools:
         try:
-            parsed = TTFont(str(path), lazy=True, fontNumber=0)
+            parsed = TTFont(str(path), lazy=True, fontNumber=face_index)
             cmap = set(parsed.getBestCmap() or {})
             if not cmap:
                 return None
@@ -207,19 +217,20 @@ def _face_record(path: Path, parse_fonttools: bool = True) -> tuple[dict[str, An
         except Exception:
             return None
     else:
-        family, subfamily, weight, cmap = _fontconfig_face(path)
+        family, subfamily, weight, cmap = _fontconfig_face(path, face_index)
         if not cmap:
             return None
     face_digest = digest[:16]
     record = {
-        "faceId": f"face-{face_digest}",
+        "faceId": f"face-{face_digest}-{face_index}",
         "family": family,
         "selectionFamily": family,
         "actualFamily": family,
         "subfamily": subfamily,
         "pathEvidence": str(path),
         "pathDigest": digest,
-        "runtimeIdentity": f"{family}|{subfamily}|{digest}",
+        "faceIndex": face_index,
+        "runtimeIdentity": f"{family}|{subfamily}|{digest}|{face_index}",
         "weight": weight,
         "os2WeightClass": weight if TTFont is not None and parse_fonttools else None,
         "weightSource": "OS/2" if TTFont is not None and parse_fonttools else "fontconfig",
@@ -233,32 +244,58 @@ def _face_record(path: Path, parse_fonttools: bool = True) -> tuple[dict[str, An
     return record, cmap
 
 
-def discover_font_inventory(required_texts: Iterable[str] = ()) -> dict[str, Any]:
+def _fontconfig_preferences() -> list[str]:
+    """Use the installed platform's generic families as a deterministic style prior.
+
+    Character coverage remains the first criterion. File multiplicity and
+    alphabetic order must not accidentally favor ornamental fonts.
+    """
+    command = shutil.which("fc-match")
+    if not command:
+        return []
+    result = []
+    for pattern in ("sans-serif", "Arial", "serif", "monospace", "sans-serif:lang=zh-cn", "serif:lang=zh-cn", "sans-serif:lang=zh-tw"):
+        process = subprocess.run([command, "--format=%{family}", pattern], capture_output=True, text=True, timeout=10, check=False)
+        family = process.stdout.strip().split(",")[0]
+        if process.returncode == 0 and family and family not in result:
+            result.append(family)
+    return result
+
+
+def discover_font_inventory(required_texts: Iterable[str] = (), preferred_families: Iterable[str] = ()) -> dict[str, Any]:
     """Discover local faces deterministically; never downloads or resolves remotely."""
 
     paths, fontconfig = _font_files()
-    cache_key = str(fontconfig["command"])
+    preferred_families = tuple(dict.fromkeys(preferred_families))
+    if len(preferred_families) > FONT_FAMILY_CAP:
+        raise RuntimeError("reviewed fonts exceed the six-family cap")
+    required_texts = tuple(required_texts)
+    required_codes = {ord(c) for text in (required_texts or ("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789",)) for c in text if ord(c) >= 0x20}
+    cache_key = repr((fontconfig["command"], [(str(p), i, p.stat().st_mtime_ns, p.stat().st_size) for p, i, *_ in paths], sorted(required_codes), preferred_families))
     if cache_key in _INVENTORY_BASE_CACHE:
         inventory = copy.deepcopy(_INVENTORY_BASE_CACHE[cache_key])
         refresh_font_inventory(inventory, required_texts)
         return inventory
     metadata: list[tuple[Path, dict[str, Any], str]] = []
-    for path, family, subfamily, weight, charset in paths:
+    file_digests = {}
+    for path, face_index, family, subfamily, weight, charset in paths:
         # Fontconfig already exposes family/style/weight/charset metadata.  Use
         # that cheap deterministic index to select the six families first;
         # parsing every CJK TTC through fontTools makes cold-start analysis
         # needlessly expensive.  The selected family representatives are then
         # parsed with fontTools below for strict runtime provenance.
-        digest = _digest(path)
+        if path not in file_digests: file_digests[path] = _digest(path)
+        digest = file_digests[path]
         record = {
-            "faceId": f"face-{digest[:16]}",
+            "faceId": f"face-{digest[:16]}-{face_index}",
             "family": family,
             "selectionFamily": family,
             "actualFamily": None,
             "subfamily": subfamily,
             "pathEvidence": str(path),
             "pathDigest": digest,
-            "runtimeIdentity": f"{family}|{subfamily}|{digest}",
+            "faceIndex": face_index,
+            "runtimeIdentity": f"{family}|{subfamily}|{digest}|{face_index}",
             "weight": weight,
             # Fontconfig weight is only a selection hint.  Do not present it
             # as an OS/2 truth value until this face is parsed lazily by
@@ -276,7 +313,11 @@ def discover_font_inventory(required_texts: Iterable[str] = ()) -> dict[str, Any
     if not metadata:
         raise RuntimeError("no parseable local font faces")
     family_counts = Counter(record["family"] for _, record, _ in metadata)
-    family_names = sorted(family_counts, key=lambda name: (-family_counts[name], name.casefold()))
+    family_glyphs = {}
+    for _, record, charset in metadata:
+        family_glyphs.setdefault(record["family"], set()).update(_parse_charset(charset) & required_codes)
+    preferences = _fontconfig_preferences()
+    family_names = sorted(family_counts, key=lambda name: (-len(family_glyphs[name]), preferences.index(name) if name in preferences else len(preferences), name.casefold()))
     family_coverage = {
         family: {
             name: any(record["family"] == family and record["coverage"].get(name, False) for _, record, _ in metadata)
@@ -292,9 +333,11 @@ def discover_font_inventory(required_texts: Iterable[str] = ()) -> dict[str, Any
         representative = next((family for family in family_names if family_coverage[family][feature]), None)
         if representative and representative not in reserved:
             reserved.append(representative)
-    candidates = (reserved + [family for family in family_names if family not in reserved])[:FONT_FAMILY_CAP]
+    if any(family not in family_names for family in preferred_families):
+        raise RuntimeError("reviewed font family is not installed in the Fontconfig inventory")
+    candidates = list(dict.fromkeys([*preferred_families, *reserved, *family_names]))[:FONT_FAMILY_CAP]
     representative_paths = {
-        family: next(path for path, record, _ in metadata if record["family"] == family)
+        family: next((path, record["faceIndex"]) for path, record, _ in metadata if record["family"] == family)
         for family in candidates
     }
     faces: list[dict[str, Any]] = []
@@ -302,8 +345,8 @@ def discover_font_inventory(required_texts: Iterable[str] = ()) -> dict[str, Any
     for path, metadata_record, metadata_charset in metadata:
         if metadata_record["family"] not in candidates:
             continue
-        if path in representative_paths.values():
-            parsed = _face_record(path, parse_fonttools=True)
+        if (path, metadata_record["faceIndex"]) in representative_paths.values():
+            parsed = _face_record(path, parse_fonttools=True, face_index=metadata_record["faceIndex"])
             if parsed is None:
                 parsed = (metadata_record, _parse_charset(metadata_charset))
             record, cmap = parsed
@@ -336,8 +379,10 @@ def discover_font_inventory(required_texts: Iterable[str] = ()) -> dict[str, Any
                 "requirement": "fonttools>=4.55,<5",
             },
             "fontconfig": fontconfig,
+            "shaping": {"engine":"Pillow-FreeType-RAQM" if features.check("raqm") else "Pillow-FreeType-basic", "raqm":features.check("raqm"), "collectionIndex":"explicit", "variableAxes":"default-only; named instances excluded"},
         },
         "candidateFamilies": candidates,
+        "selectionEvidence": {"primary":"required-glyph-coverage","stylePrior":"fontconfig-generic-family-preferences","genericFamilies":preferences,"fileMultiplicityUsed":False,"reviewedFamilies":list(preferred_families)},
         "faces": selected_faces,
         "requiredGlyphs": [],
         "requiredGlyphCount": 0,
@@ -398,11 +443,12 @@ def _ensure_face_truth(inventory: dict[str, Any], face: dict[str, Any]) -> tuple
     if not path.is_file():
         raise RuntimeError(f"selected font face is unavailable: {path}")
     digest = _digest(path)
-    cache_key = f"{path}\0{digest}"
+    face_index = int(face.get("faceIndex", 0))
+    cache_key = f"{path}\0{digest}\0{face_index}"
     cached = _FACE_TRUTH_CACHE.get(cache_key)
     if cached is None:
         try:
-            parsed = TTFont(str(path), lazy=True, fontNumber=0)
+            parsed = TTFont(str(path), lazy=True, fontNumber=face_index)
             cmap = set(parsed.getBestCmap() or {})
             if not cmap:
                 parsed.close()
@@ -432,7 +478,7 @@ def _ensure_face_truth(inventory: dict[str, Any], face: dict[str, Any]) -> tuple
     face["family"] = cached["family"]
     face["subfamily"] = cached["subfamily"]
     face["pathDigest"] = cached["digest"]
-    face["runtimeIdentity"] = f"{cached['family']}|{cached['subfamily']}|{cached['digest']}"
+    face["runtimeIdentity"] = f"{cached['family']}|{cached['subfamily']}|{cached['digest']}|{face_index}"
     face["weight"] = cached["weight"]
     face["os2WeightClass"] = cached["weight"]
     face["weightSource"] = "OS/2"
@@ -583,7 +629,7 @@ def _wrap_text(lines: list[str], font: ImageFont.FreeTypeFont, spacing_px: float
         current = ""
         for character in source:
             proposed = current + character
-            proposed_width = sum(float(font.getlength(char)) for char in proposed) + max(0, len(proposed) - 1) * spacing_px
+            proposed_width = float(font.getlength(proposed)) + max(0, len(proposed) - 1) * spacing_px
             if current and proposed_width > limit:
                 # Prefer a whitespace break for Latin while retaining a
                 # character boundary for CJK and unspaced text.
@@ -607,6 +653,7 @@ def _measure_font_layout(
     spacing_pt: float,
     line_height_pt: float,
     box_width_px: int,
+    face_index: int = 0,
 ) -> dict[str, Any]:
     """Measure deterministic line wrapping without rasterizing a candidate.
 
@@ -616,7 +663,7 @@ def _measure_font_layout(
 
     size_px = max(1, int(round(float(size_pt) * PT_TO_PX)))
     spacing_px = float(spacing_pt) * PT_TO_PX
-    font = ImageFont.truetype(path, size_px)
+    font = ImageFont.truetype(path, size_px, index=face_index)
     source_lines = text.splitlines() or [text]
     container_width = max(1, int(box_width_px))
     lines = _wrap_text(source_lines, font, spacing_px, max(1, container_width - 8))
@@ -636,10 +683,11 @@ def _render_font_mask(
     spacing_pt: float,
     line_height_pt: float | None = None,
     box_width_px: int | None = None,
+    face_index: int = 0,
 ) -> tuple[Image.Image, dict[str, Any]]:
     size_px = max(1, int(round(float(size_pt) * PT_TO_PX)))
     spacing_px = float(spacing_pt) * PT_TO_PX
-    font = ImageFont.truetype(path, size_px)
+    font = ImageFont.truetype(path, size_px, index=face_index)
     source_lines = text.splitlines() or [text]
     natural_line_height = max(1, int(font.getbbox("Ag")[3] - font.getbbox("Ag")[1]))
     line_height = max(1, int(round(float(line_height_pt) * PT_TO_PX))) if line_height_pt is not None else natural_line_height
@@ -647,7 +695,7 @@ def _render_font_mask(
     lines = _wrap_text(source_lines, font, spacing_px, max(1, wrap_width - 8) if wrap_width is not None else 10**9)
     widths = []
     for line in lines:
-        widths.append(sum(float(font.getlength(char)) for char in line) + max(0, len(line) - 1) * spacing_px)
+        widths.append(float(font.getlength(line)) + max(0, len(line) - 1) * spacing_px)
     width = max(1, int(math.ceil(max(widths or [1])) + 8))
     if wrap_width is not None:
         width = max(width, wrap_width)
@@ -657,9 +705,14 @@ def _render_font_mask(
     y = 4
     for line in lines:
         x = 4.0
-        for character in line:
-            draw.text((round(x), y), character, font=font, fill=255)
-            x += float(font.getlength(character)) + spacing_px
+        if spacing_px == 0:
+            draw.text((x, y), line, font=font, fill=255)
+        else:
+            # Prefix advances retain kerning. Complex joining runs use zero
+            # spacing candidates so shaping is never replaced by letter boxes.
+            for index, character in enumerate(line):
+                advance = float(font.getlength(line[:index + 1])) - float(font.getlength(character))
+                draw.text((round(x + advance + index * spacing_px), y), character, font=font, fill=255)
         y += line_height
     bbox = mask.getbbox() or (0, 0, 1, 1)
     return mask, {
@@ -764,7 +817,10 @@ def solve_text_style(
     requested_weights = requested_weights[:FONT_WEIGHT_CAP]
     base_size = max(6.0, min(72.0, target_height * 0.75))
     size_values = sorted({round(max(6.0, min(72.0, base_size * factor)), 2) for factor in (0.80, 0.90, 1.00, 1.10, 1.20)})[:FONT_SIZE_CAP]
-    spacing_values = [-0.4, 0.0, 0.4][:FONT_SPACING_CAP]
+    complex_run = any(0x0600 <= ord(char) <= 0x0DFF or char in "\u200c\u200d" for char in text)
+    if complex_run and not features.check("raqm"):
+        raise RuntimeError("RAQM/HarfBuzz is required to shape this complex text run")
+    spacing_values = [0.0] if complex_run else [-0.4, 0.0, 0.4][:FONT_SPACING_CAP]
     line_height_scales = [1.00, 1.15, 1.30, 1.50][:FONT_LINE_HEIGHT_CAP]
     width_scales = [0.80, 1.00, 1.20, 1.40][:FONT_WIDTH_CAP]
     families = list(inventory.get("candidateFamilies", []))[:FONT_FAMILY_CAP]
@@ -790,6 +846,7 @@ def solve_text_style(
             float(selected["charSpacingPt"]),
             reuse_line_height,
             max(1, int(round(float(target_box["w"]) * reuse_width_scale))),
+            face_index=int(face.get("faceIndex", 0)),
         )
         reuse_line_count = int(layout["renderedLineCount"])
         reuse_box = {
@@ -932,7 +989,7 @@ def solve_text_style(
         attempted += 1
         state["evaluated"] += 1
         try:
-            rendered, render_metrics = _render_font_mask(face["pathEvidence"], size, text, spacing, line_height_pt, box_width_px)
+            rendered, render_metrics = _render_font_mask(face["pathEvidence"], size, text, spacing, line_height_pt, box_width_px, face_index=int(face.get("faceIndex", 0)))
         except (OSError, ValueError) as error:
             deferred += 1
             continue

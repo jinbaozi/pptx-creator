@@ -37,7 +37,7 @@ const REQUIRED_IDS = Object.freeze([
   "timeline-roadmap"
 ]);
 const SLOT_KINDS = new Set(["string", "claim", "claims", "group", "metrics", "steps", "milestones", "assetId", "table", "chart"]);
-const CHART_KINDS = new Set(["stackedBar", "groupedBar", "horizontalBar", "kpiGroup", "sparkline"]);
+const CHART_KINDS = new Set(["stackedBar", "groupedBar", "horizontalBar", "kpiGroup", "sparkline", "line", "area"]);
 
 function registryFail(message, path, details) {
   fail("E_ARCHETYPE_REGISTRY", message, { path, ...(details === undefined ? {} : { details }) });
@@ -366,9 +366,10 @@ function validateChart(value, path) {
     const pointPath = `${path}.data[${index}]`;
     requirePlainObject(point, pointPath);
     requireNonEmptyString(point.label, `${pointPath}.label`, "E_LAYOUT_CONTENT", 80);
-    if (["stackedBar", "groupedBar"].includes(value.kind)) {
+    if (["stackedBar", "groupedBar"].includes(value.kind) || (["horizontalBar", "line", "area"].includes(value.kind) && data[0].series)) {
       requirePlainObject(point.series, `${pointPath}.series`);
       const series = Object.entries(point.series);
+      if (JSON.stringify(Object.keys(point.series).sort()) !== JSON.stringify(Object.keys(data[0].series).sort())) fail("E_LAYOUT_CONTENT", `${pointPath}.series must match the first category`, { path: pointPath });
       if (series.length < 1 || series.length > 6) {
         fail("E_LAYOUT_CONTENT", `${pointPath}.series must contain 1 to 6 values`, { path: `${pointPath}.series` });
       }

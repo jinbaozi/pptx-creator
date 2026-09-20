@@ -8,6 +8,7 @@
  * supplied. Every supplied render directory is compared with the self-
  * contained compare-deck.py implementation.
  */
+import { verifyOfficeEvidence } from "./lib/office-evidence.mjs";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
@@ -582,7 +583,10 @@ export async function verifyOfficeMatrix(options = {}) {
         options
       );
     }
+    const targetEvidence = id === "powerpoint" && externalRenderDir
+      ? await verifyOfficeEvidence(pptxPath,externalRenderDir,id) : null;
     let status = resultStatus(adapter, comparison, render);
+    if (targetEvidence) status = targetEvidence.passed && comparison?.ok ? "passed" : targetEvidence.passed ? "available" : "unverified";
     if (id === "powerpoint" && embeddingRequested && embedding) {
       if (embedding.status === "failed") status = "failed";
       else if (embedding.status === "unavailable") status = "unavailable";
@@ -593,6 +597,7 @@ export async function verifyOfficeMatrix(options = {}) {
       status,
       render,
       comparison,
+      targetEvidence,
       ...(id === "powerpoint" && embeddingRequested ? { embedding } : {}),
       passed: status === "passed",
       note: status === "detected-but-not-automatable"
@@ -619,6 +624,7 @@ export function aggregateMatrixStatus(targets) {
   const counts = Object.fromEntries([...new Set(statuses)].sort().map((status) => [status, statuses.filter((value) => value === status).length]));
   let status = "available";
   if (statuses.includes("failed")) status = "failed";
+  else if (statuses.includes("unverified")) status = "unverified";
   else if (statuses.includes("unavailable")) status = "unavailable";
   else if (statuses.includes("detected-but-not-automatable")) status = "detected-but-not-automatable";
   else if (statuses.every((value) => value === "passed")) status = "passed";

@@ -1056,8 +1056,11 @@ async function inspectPptx(pptxPath, analysis, typeCounts, renderPlans = null, s
     }
     const expectedGroups = prepared[index]?.groups?.length ?? expectedObjects.filter((item) => item.type === "group").length;
     if (expectedGroups > 0 && inventory.groups < expectedGroups) findings.push(`pptx-group-inventory-mismatch: slide ${index + 1}: ${inventory.groups} < ${expectedGroups}`);
+    const pageRasterAreaShare = expectedObjects.filter(item=>item.type === "image").reduce((sum,item)=>{const box=inchBox(objectBox(item),deckSize);return sum+box.w*box.h;},0)/(deckSize.widthIn*deckSize.heightIn);
+    if(pageRasterAreaShare>0.65) findings.push(`page-raster-area-share-too-high: ${plan.id}: ${pageRasterAreaShare}`);
     slides.push({
       slideId: plan.id,
+      rasterAreaShare: pageRasterAreaShare,
       nativeTextExpected: expected.length,
       nativeTextFound: expected.length - missingTextIds.length,
       nativeShapeCount: inventory.shapes,

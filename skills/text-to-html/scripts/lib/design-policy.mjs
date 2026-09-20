@@ -37,6 +37,9 @@ export function compileDesignPolicy(designIntent = {}) {
     version: "1.0.0",
     renderControls: {
       themeId: designIntent.themeId,
+      shadows: designIntent.renderControls?.shadows ?? true,
+      decoration: designIntent.renderControls?.decoration ?? true,
+      imagePriority: designIntent.renderControls?.imagePriority ?? false,
       compositionDiversity: diversity,
       informationDensity: density,
       motionIntensity: motion,
@@ -68,7 +71,8 @@ export function compileDesignPolicy(designIntent = {}) {
       themeId: "rendered",
       compositionDiversity: "rendered",
       informationDensity: "rendered",
-      motionIntensity: "rendered",
+      motionIntensity: "static-delivery-only",
+      renderControls: "rendered",
       tokenOverrides: "rendered"
     }
   };

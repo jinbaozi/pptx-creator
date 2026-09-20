@@ -637,96 +637,10 @@ blockquote {
   min-height: 0;
   place-items: stretch;
   overflow: hidden;
-  background:
-    linear-gradient(180deg, transparent 0 86%, var(--color-border) 86% 87%, transparent 87%),
-    repeating-linear-gradient(90deg, transparent 0 18%, rgba(36, 87, 230, 0.05) 18% 18.5%);
+  background: transparent;
   border: 0;
   border-radius: 0;
   box-shadow: none;
-}
-
-.native-chart:not(.has-chart-preview)::before {
-  content: "";
-  position: absolute;
-  inset: 18% 8% 14%;
-  border-radius: 12px;
-  background: linear-gradient(90deg, var(--color-primary) 0 68%, transparent 68% 72%, var(--color-accent) 72% 90%, transparent 90%);
-  opacity: 0.78;
-  transform: skewY(-5deg);
-}
-
-.native-chart:not(.has-chart-preview)::after {
-  content: attr(data-chart-label);
-  position: relative;
-  z-index: 1;
-  max-width: 92%;
-  margin: 0 auto 16px;
-  padding: 6px 10px;
-  overflow: hidden;
-  border-radius: var(--radius-pill);
-  color: var(--color-muted);
-  background: rgba(255, 255, 255, 0.88);
-  font-size: var(--label-size);
-  line-height: 1.2;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.chart-preview-plot {
-  display: grid;
-  min-width: 0;
-  min-height: 0;
-  grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: 1fr auto;
-  align-items: center;
-  padding: 8% 7% 5%;
-}
-
-.chart-preview-row {
-  display: grid;
-  grid-column: 1 / -1;
-  width: 100%;
-  min-width: 0;
-  grid-template-columns: 80px minmax(0, 1fr) 48px;
-  align-items: center;
-  gap: 14px;
-}
-
-.chart-preview-label,
-.chart-preview-value,
-.chart-preview-axis {
-  color: var(--color-text);
-  font-size: var(--label-size);
-  line-height: 1.2;
-}
-
-.chart-preview-label {
-  text-align: right;
-}
-
-.chart-preview-value {
-  font-variant-numeric: tabular-nums;
-}
-
-.chart-preview-bar-track {
-  display: block;
-  height: 148px;
-  min-width: 0;
-}
-
-.chart-preview-bar {
-  display: block;
-  height: 100%;
-  min-width: 2px;
-  background: var(--color-primary);
-}
-
-.chart-preview-axis {
-  grid-column: 1 / -1;
-  margin-top: 12px;
-  color: var(--color-text);
-  letter-spacing: 0.12em;
-  white-space: pre;
 }
 
 .closing-slide {
@@ -909,9 +823,6 @@ blockquote {
 }
 
 body[data-repair-level="1"] {
-  --title-size: 43px;
-  --section-size: 26px;
-  --body-size: 23px;
   --gap: 20px;
   --space-small: 10px;
 }
@@ -1028,3 +939,20 @@ body[data-repair-level="2"] {
     display: none !important;
   }
 }
+
+/* Compact spacing is considered before any font-size repair. */
+.pptx-slide[data-composition-spacing="compact"] { --gap: 20px; --space-small: 10px; }
+body[data-repair-level="1"] .slide-body { line-height: 1.35; }
+
+body[data-shadows="false"] .pptx-slide * { box-shadow: none !important; text-shadow: none !important; }
+body[data-decoration="false"] [data-layout-role="decoration"] { display: none; }
+.pptx-slide[data-composition-alignment="center"] .slide-header { text-align: center; }
+body[data-image-priority="true"] .image-layout,
+.pptx-slide[data-main-region="visual"] .image-layout { grid-template-columns: 3fr 1fr; }
+.pptx-slide[data-main-region="text"] .image-layout { grid-template-columns: 1fr 1fr; }
+
+/* Full-width evidence uses a shallow caption, not a second equal-height card. */
+.variant-image-wide .image-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; }
+.variant-image-wide .image-frame { padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
+.variant-image-wide .caption-card { flex-direction: row; align-items: baseline; justify-content: flex-start; padding: 12px 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
+.variant-image-wide .caption-card h2 { flex-shrink: 0; }

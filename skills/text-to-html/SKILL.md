@@ -36,3 +36,5 @@ Constraints:
 - Treat the plan copies, report bundle, `NOTICE`, and output manifest as delivery evidence. Preserve accepted evidence rather than editing it in place.
 - Treat the optional protocol record and extension as interoperability artifacts, never as dependencies on `html-to-pptx` or `image-to-pptx`.
 - Ask only when a missing decision materially changes the deck; otherwise record a conservative assumption.
+
+Read [optimization-contract.md](references/optimization-contract.md) for the measured composition, content-fidelity, offline resource and target-evidence changes applicable to this Skill. Keep implementation evidence separate from unperformed real-corpus and target-software acceptance.

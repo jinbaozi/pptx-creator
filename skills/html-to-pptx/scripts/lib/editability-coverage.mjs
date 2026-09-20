@@ -1,3 +1,4 @@
+import { isNativeChartElement } from './chart-renderer.mjs';
 /** Deterministic editability coverage calculations for the V2 quality gates. */
 
 export const EDITABILITY_COVERAGE_VERSION = "2.0.0";
@@ -250,6 +251,47 @@ function buildSemanticRecords(slide, slideSize, fallbacks, slideIndex) {
   return records;
 }
 
+/** Content area excludes the canvas and explicit decoration. Photos are media,
+ * not evidence that text, chart data or table cells are editable. These are
+ * manifest estimates; source-content-audit supplies independent completeness.
+ */
+function contentCoverage(slide, records) {
+  const byId = new Map((slide.elements ?? []).map(e => [e.id, e]));
+  const media = [];
+  const content = records.filter(record => {
+    if (record.classification === "native-slide-background") return false;
+    const element = byId.get(record.id);
+    if (element?.role === "decoration" || element?.decorative === true) return false;
+    if (["native-photo", "decorative-svg"].includes(record.classification)) {
+      media.push(record.id); return false;
+    }
+    if (["native-shape", "native-line", "native-icon"].includes(record.classification)
+      && !element?.semanticParentId && !element?.evidence && !element?.role) return false;
+    return true;
+  });
+  // Geometry-editable chart primitives do not expose a semantic data workbook.
+  const semanticContent=content.map(record=>{
+    const element=byId.get(record.id);
+    return element?.type==='chart'&&!isNativeChartElement(element)?{...record,classification:'geometric-chart',weight:0.6}:record;
+  });
+  const total = unionArea(semanticContent.map(record => record.box));
+  const weighted = weightedUnionArea(semanticContent);
+  return {
+    version: "1.0.0",
+    denominator: "visible-content-union-excluding-background-decoration-and-photos",
+    status: content.length ? "measured" : "not-applicable",
+    contentSemanticEditabilityCoverage: total > 0 ? round(weighted.area / total) : null,
+    contentArea: round(total),
+    editableContentArea: round(weighted.area),
+    manifestObjectCount: content.length,
+    nativeManifestObjectCount: semanticContent.filter(record => record.weight >= 0.95).length,
+    nativeManifestObjectRetention: content.length ? round(semanticContent.filter(record => record.weight >= 0.95).length / content.length) : null,
+    replaceableMediaCount: media.length,
+    representations: {nativeChartCount:content.filter(record=>byId.get(record.id)?.type==='chart'&&isNativeChartElement(byId.get(record.id))).length,geometricChartCount:semanticContent.filter(record=>record.classification==='geometric-chart').length},
+    evidence: semanticContent.map(record => ({id:record.id, classification:record.classification, weight:record.weight, box:record.box}))
+  };
+}
+
 export function calculateEditabilityCoverage({ manifest, fallbacks = [], countersBySlide = [] } = {}) {
   const deckSize = manifest?.deck?.size ?? { width: 13.333, height: 7.5 };
   const slideArea = Number(deckSize.width) * Number(deckSize.height);
@@ -260,6 +302,7 @@ export function calculateEditabilityCoverage({ manifest, fallbacks = [], counter
     const nativeObjectCoverage = slideArea > 0 ? round(Math.max(0, 1 - fallbackArea / slideArea)) : 0;
     const records = buildSemanticRecords(slide, deckSize, fallbackEntries, slideIndex);
     const weighted = weightedUnionArea(records);
+    const content = contentCoverage(slide, records);
     const semanticWeightedArea = weighted.area;
     const semanticEditabilityCoverage = slideArea > 0 ? round(Math.max(0, Math.min(1, semanticWeightedArea / slideArea))) : 0;
     const evidence = records.map((record) => {
@@ -282,6 +325,8 @@ export function calculateEditabilityCoverage({ manifest, fallbacks = [], counter
       slideIndex,
       slideId: slide.id,
       level: null,
+      content,
+      contentSemanticEditabilityCoverage: content.contentSemanticEditabilityCoverage,
       nativeObjectCoverage,
       nativeCoverage: nativeObjectCoverage,
       semanticEditabilityCoverage,
@@ -296,6 +341,7 @@ export function calculateEditabilityCoverage({ manifest, fallbacks = [], counter
   const minimum = (key, fallback = 1) => perSlide.length ? Math.min(...perSlide.map((slide) => Number(slide[key] ?? fallback))) : fallback;
   return {
     version: EDITABILITY_COVERAGE_VERSION,
+    contentSemanticEditabilityCoverage: minimum("contentSemanticEditabilityCoverage"),
     nativeObjectCoverage: minimum("nativeObjectCoverage"),
     nativeCoverage: minimum("nativeObjectCoverage"),
     semanticEditabilityCoverage: minimum("semanticEditabilityCoverage", 0),

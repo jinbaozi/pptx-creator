@@ -86,6 +86,15 @@ function parseNode(node, parentGroupId, depth, order, topLevelOrder) {
     depth,
     isGroup,
     transform: xfrm(block, isGroup),
+    customGeometry: (() => {
+      const geometry=block.match(/<a:custGeom\b[\s\S]*?<\/a:custGeom>/)?.[0];
+      if (!geometry) return null;
+      const commands=[];
+      for (const match of geometry.matchAll(/<a:(moveTo|lnTo|cubicBezTo|quadBezTo|close)\b[^>]*(?:\/>|>([\s\S]*?)<\/a:\1>)/g)) {
+        commands.push({kind:({moveTo:"move",lnTo:"line",cubicBezTo:"cubic",quadBezTo:"quadratic",close:"close"})[match[1]],points:[...(match[2]??"").matchAll(/<a:pt\b[^>]*x="(-?\d+)"[^>]*y="(-?\d+)"/g)].map(p=>({x:Number(p[1]),y:Number(p[2])}))});
+      }
+      return commands;
+    })(),
     shape: block.match(/<a:prstGeom\b[^>]*\bprst="([^"]+)"/i)?.[1] ?? null,
     adjustment: (() => {
       const value = block.match(/<a:gd\b[^>]*\bname="adj"[^>]*\bfmla="val\s+(-?\d+)"/i)?.[1];

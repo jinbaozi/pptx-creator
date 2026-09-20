@@ -313,7 +313,7 @@ def compare_components(
     if not components:
         summary = {"status": "unavailable", "reason": "no-key-components", "count": 0, "passed": False}
         (component_summary_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
-        return {"version": "2.0.0", "status": "unavailable", "reason": "no-key-components", "components": [], "summary": summary}
+        return {"version": "2.0.0", "ssimMetric": {"algorithm": "tiled-grayscale-ssim", "version": "1.0.0", "windowSize": 8, "dataRange": 255, "gaussianWeights": False}, "status": "unavailable", "reason": "no-key-components", "components": [], "summary": summary}
     reports = []
     for component in components:
         index = component["slideIndex"]
@@ -345,7 +345,7 @@ def compare_components(
         "maximumNormalizedMae": max((report.get("normalizedMae") for report in reports if report.get("normalizedMae") is not None), default=None),
         "passed": bool(reports and all(report.get("passed") for report in reports)),
     }
-    result = {"version": "2.0.0", "status": summary["status"], "components": reports, "summary": summary, "summaryPath": str((component_summary_dir / "summary.json").resolve())}
+    result = {"version": "2.0.0", "ssimMetric": {"algorithm": "tiled-grayscale-ssim", "version": "1.0.0", "windowSize": 8, "dataRange": 255, "gaussianWeights": False}, "status": summary["status"], "components": reports, "summary": summary, "summaryPath": str((component_summary_dir / "summary.json").resolve())}
     (component_summary_dir / "summary.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     return result
 
@@ -436,7 +436,7 @@ def main() -> None:
         and not catastrophic_tile
     )
     report = {
-        "version": "2.0.0",
+        "version": "2.0.0", "ssimMetric": {"algorithm": "tiled-grayscale-ssim", "version": "1.0.0", "windowSize": 8, "dataRange": 255, "gaussianWeights": False},
         "threshold": args.threshold,
         "ssimThreshold": args.ssim_threshold,
         "normalizedMaeThreshold": args.normalized_mae_threshold,

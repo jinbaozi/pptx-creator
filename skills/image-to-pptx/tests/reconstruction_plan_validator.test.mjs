@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -195,7 +196,7 @@ test("geometry digest canonicalization matches Python across ECMAScript exponent
     "print(_geometry_digest(value['objects'], value['assets']))"
   ].join(";");
   const { stdout } = await execFileAsync(process.env.IMAGE_TO_PPTX_PYTHON || "python3", ["-c", pythonCode, JSON.stringify({ objects, assets })], {
-    cwd: new URL("../scripts/", import.meta.url).pathname
+    cwd: fileURLToPath(new URL("../scripts/", import.meta.url))
   });
   assert.equal(reconstructionGeometryDigest(objects, assets), stdout.trim());
 });

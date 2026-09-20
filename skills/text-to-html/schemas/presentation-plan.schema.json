@@ -154,6 +154,7 @@
         "referenceSignals": { "type": "array", "items": { "$ref": "#/$defs/shortText" } },
         "themeId": { "$ref": "#/$defs/id" },
         "compositionDiversity": { "enum": ["low", "medium", "high"] },
+        "renderControls": {"type":"object","additionalProperties":false,"properties":{"shadows":{"type":"boolean"},"decoration":{"type":"boolean"},"imagePriority":{"type":"boolean"}}},
         "motionIntensity": { "enum": ["none", "subtle", "expressive"] },
         "informationDensity": { "enum": ["sparse", "balanced", "dense"] },
         "imageryStrategy": { "$ref": "#/$defs/shortText" },
@@ -318,7 +319,7 @@
       "additionalProperties": false,
       "required": ["kind", "data"],
       "properties": {
-        "kind": { "enum": ["stackedBar", "groupedBar", "horizontalBar", "kpiGroup", "sparkline"] },
+        "kind": { "enum": ["stackedBar", "groupedBar", "horizontalBar", "kpiGroup", "sparkline", "line", "area"] },
         "data": { "type": "array", "minItems": 1, "maxItems": 24, "items": { "$ref": "#/$defs/chartPoint" } }
       }
     },
@@ -370,6 +371,7 @@
         "speakerNotes": { "type": "string", "minLength": 1, "maxLength": 2000 },
         "transitionPurpose": { "$ref": "#/$defs/shortText" },
         "evidence": { "$ref": "#/$defs/evidence" },
+        "composition": {"type":"object","additionalProperties":false,"properties":{"allowedVariants":{"type":"array","minItems":1,"maxItems":3,"uniqueItems":true,"items":{"type":"string","minLength":1}},"alignment":{"enum":["start","center"]},"mainRegion":{"enum":["balanced","visual","text"]}}},
         "slots": { "$ref": "#/$defs/slots" }
       }
     },

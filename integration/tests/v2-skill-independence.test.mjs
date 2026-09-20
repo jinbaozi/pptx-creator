@@ -1,10 +1,11 @@
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import { join, resolve } from "node:path";
 import { checkV2SkillIndependence, SKILL_NAMES } from "../scripts/check-v2-skill-independence.mjs";
 
-const root = resolve(new URL("../..", import.meta.url).pathname);
+const root = resolve(fileURLToPath(new URL("../..", import.meta.url)));
 
 function isolatedFixture() {
   const fixtureRoot = fs.mkdtempSync(join(os.tmpdir(), "v2-independence-"));

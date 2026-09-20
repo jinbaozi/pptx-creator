@@ -1,3 +1,4 @@
+import { layoutVariantCatalog } from "./layout-variants.mjs";
 import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { basename, dirname, extname, resolve } from "node:path";
@@ -467,6 +468,11 @@ export async function validatePlan(value, options = {}) {
     fail("E_PLAN_VERSION", `Unsupported plan version ${plan.version ?? "missing"}; supported=${PLAN_VERSION}`, { path: "$.version" });
   }
   validatePlanShape(plan);
+  for (const slide of plan.slides) {
+    const allowed=slide.composition?.allowedVariants;
+    const available=layoutVariantCatalog()[resolveLayoutArchetype(slide.layoutArchetype).id] ?? [];
+    if (allowed?.some(id=>!available.includes(id))) fail("E_COMPOSITION_VARIANT",`Invalid composition variant for ${slide.id}`);
+  }
   materializePlanTokens(plan.designIntent.themeId, plan.designIntent.tokenOverrides, "$.designIntent.tokenOverrides");
 
   const deck = requireObject(plan.deck, "$.deck");
@@ -615,6 +621,7 @@ export function compilePlanForRender(plan) {
         transition: slide.transitionPurpose,
         notes: slide.speakerNotes,
         sourceRefs: [...slide.evidence.sourceRefs],
+        composition: structuredClone(slide.composition ?? {}),
         content: structuredClone(slide.slots)
       };
     }),

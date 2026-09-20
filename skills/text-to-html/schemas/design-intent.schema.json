@@ -33,6 +33,7 @@
     },
     "themeId": { "$ref": "#/$defs/id" },
     "compositionDiversity": { "enum": ["low", "medium", "high"] },
+        "renderControls": {"type":"object","additionalProperties":false,"properties":{"shadows":{"type":"boolean"},"decoration":{"type":"boolean"},"imagePriority":{"type":"boolean"}}},
     "motionIntensity": { "enum": ["none", "subtle", "expressive"] },
     "informationDensity": { "enum": ["sparse", "balanced", "dense"] },
     "imageryStrategy": { "$ref": "#/$defs/shortText" },

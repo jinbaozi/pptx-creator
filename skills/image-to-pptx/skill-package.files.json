@@ -8,6 +8,8 @@
     "package-lock.json",
     "package.json",
     "requirements.txt",
+    "requirements-rapidocr.txt",
+    "requirements-layout.txt",
     "skill-package.files.json"
   ],
   "directories": [

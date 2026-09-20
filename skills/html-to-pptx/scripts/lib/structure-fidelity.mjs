@@ -3,7 +3,8 @@ import { readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import JSZip from "jszip";
 import { materializeLineBreaks } from "../render-pptx.mjs";
-import { isNativeChartElement } from "./chart-renderer.mjs";
+import { runOoxmlTool } from "./ooxml-tools.mjs";
+import { isNativeChartElement, validateNativeChartData } from "./chart-renderer.mjs";
 import { parsePptxObjectTree } from "./pptx-object-tree.mjs";
 import { EMU_PER_INCH } from "./group-renderer.mjs";
 
@@ -427,11 +428,12 @@ export async function auditStructureFidelity({ manifest, manifestPath, pptxPath 
   for (const { slideId, element } of shapeElements(manifest)) {
     const objects = objectsBySlide.get(slideId) ?? new Map();
     const object = objects.get(element.id);
-    const expected = expectedShapeName(element.shape);
-    const actual = object?.shape ?? null;
+    const expected = element.customGeometry ? "customGeometry" : expectedShapeName(element.shape);
+    const actual = object?.customGeometry ? "customGeometry" : object?.shape ?? null;
     const expectedAdj = expectedAdjustment(element);
     const actualAdj = object?.adjustment ?? null;
-    const shapePassed = Boolean(object) && expected === actual && (expectedAdj === null || expectedAdj === actualAdj);
+    const pathPassed = !element.customGeometry || JSON.stringify(element.customGeometry.map(c=>({...c,points:c.points.map(p=>({x:Math.round(p.x*1000000),y:Math.round(p.y*1000000)}))}))) === JSON.stringify(object?.customGeometry);
+    const shapePassed = pathPassed && Boolean(object) && expected === actual && (expectedAdj === null || expectedAdj === actualAdj);
     const shapeAudit = { slideId, elementId: element.id, expectedShape: expected, actualShape: actual, expectedRoundRectAdjustment: expectedAdj, actualRoundRectAdjustment: actualAdj, passed: shapePassed, shapeFidelity: element.shapeFidelity ?? null };
     shapeAudits.push(shapeAudit);
     if (!shapePassed) findings.push(finding(slideId, element.id, "shape-geometry", `Shape geometry mismatch for ${element.id}.`, shapeAudit));
@@ -532,6 +534,16 @@ export async function auditStructureFidelity({ manifest, manifestPath, pptxPath 
     if (!noPrimitiveExpansion) findings.push(finding(slideId, element.id, "chart-expansion", `Native chart expanded into primitive descendants for ${element.id}.`, chartAudit));
   }
 
+  const chartData = chartAudits.length ? await runOoxmlTool("audit-charts",pptxPath,chartAudits.map(audit=>{
+    const element=chartElements(manifest).find(item=>item.slideId===audit.slideId&&item.element.id===audit.elementId).element;
+    return {id:audit.elementId,kind:element.kind,chartPath:audit.chartXmlPath,series:validateNativeChartData(element)};
+  })) : [];
+  for (const item of chartData) if (!item.passed) findings.push(finding(null,item.id,"chart-data","Chart cache/workbook does not match source data.",item));
+  const tableSources=(manifest.slides??[]).flatMap((slide,slideIndex)=>(slide.elements??[]).filter(e=>e.type==='table').map(element=>({
+    id:element.id,slideIndex,rows:element.sections?.length?element.sections.flatMap(section=>section.rows.map(row=>row.cells)):[...(element.headers?.length?[element.headers]:[]),...(element.rows??[])]
+  })));
+  const tables=tableSources.length?await runOoxmlTool("audit-tables",pptxPath,tableSources):[];
+  for(const item of tables)if(!item.passed)findings.push(finding(manifest.slides[item.slideIndex]?.id,item.id,"table-content","Native table text or merge topology differs from source.",item));
   const criticalCount = findings.filter((item) => item.severity === "critical").length;
   return {
     version: STRUCTURE_FIDELITY_REPORT_VERSION,
@@ -543,6 +555,8 @@ export async function auditStructureFidelity({ manifest, manifestPath, pptxPath 
     shapes: shapeAudits,
     borders: borderAudits,
     charts: chartAudits,
+    chartData,
+    tables,
     chartSlides: chartSlideAudits,
     groups: groupAudits,
     groupSlides: groupSlideAudits,

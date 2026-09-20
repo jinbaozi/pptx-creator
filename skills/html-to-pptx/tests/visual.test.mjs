@@ -171,7 +171,7 @@ describe("HTML -> editable PPTX visual proof", () => {
     expect(compatibility.officeRendering.runtimeEvidence).toEqual(qa.runtimeEvidence);
   });
 
-  visualIt("runs a strict replica profile with an opted-in key component", async () => {
+  visualIt("strict replica automatically checks unmarked title regions and blocks a localized mismatch", async () => {
     const root = await mkdtemp(join(tmpdir(), "html-to-pptx-visual-replica-strict-"));
     const output = join(root, "output");
     const input = join(root, "strict-fixture.html");
@@ -194,36 +194,18 @@ describe("HTML -> editable PPTX visual proof", () => {
       <span id="key-title" data-pptx-id="key-title" data-pptx-kind="text">Strict fixture</span>
       <img id="photo" data-pptx-id="photo" data-pptx-kind="image" src="data:image/png;base64,${RED_1X1}" alt="photo" />
     </section></body></html>`, "utf8");
-    const result = await runConversion(input, output, {
-      overwrite: true,
-      browserTimeoutMs: 90_000,
-      maxRepairAttempts: 1,
-      qualityProfile: "replica-strict"
-    });
-    expect(result).toMatchObject({ status: "passed", editabilityLevel: expect.any(Number) });
-    const qa = JSON.parse(await readFile(join(output, "qa-report.json"), "utf8"));
-    const editable = JSON.parse(await readFile(join(output, "editable-report.json"), "utf8"));
-    const fallbackLedger = JSON.parse(await readFile(join(output, "fallback-ledger.json"), "utf8"));
-    expect(qa.qualityProfile).toBe("replica-strict");
-    expect(editable.version).toBe("2.0.0");
-    expect(result.nativeCoverage).toBe(result.nativeObjectCoverage);
-    expect(qa.gates.editability.nativeCoverage).toBe(qa.gates.editability.nativeObjectCoverage);
-    expect(qa.attempts[0].editability.nativeCoverage).toBe(qa.attempts[0].editability.nativeObjectCoverage);
-    expect(editable.nativeCoverage).toBe(editable.nativeObjectCoverage);
-    expect(fallbackLedger.nativeCoverage).toBe(fallbackLedger.nativeObjectCoverage);
-    await expect(readFile(join(output, "editable-report.md"), "utf8")).resolves.toContain("Native coverage");
-    expect(qa.gates.editability.level).toBeGreaterThanOrEqual(4);
-    expect(qa.gates.editability.nativeObjectCoverage).toBeGreaterThanOrEqual(0.9);
-    expect(qa.gates.editability.semanticEditabilityCoverage).toBeGreaterThanOrEqual(0.9);
-    expect(qa.gates.structureFidelity.criticalCount).toBe(0);
-    expect(qa.gates.visual.minimumSsim).toBeGreaterThanOrEqual(0.9);
-    expect(qa.gates.visual.maximumNormalizedMae).toBeLessThanOrEqual(0.05);
-    expect(qa.gates.visual.components).toMatchObject({ status: "passed", passed: true });
-    const componentReport = JSON.parse(await readFile(join(output, "component-comparison.json"), "utf8"));
-    expect(componentReport.components).toEqual(expect.arrayContaining([
-      expect.objectContaining({ id: "key-group", passed: true, ssimThreshold: 0.94, normalizedMaeThreshold: 0.05 })
+    await expect(runConversion(input, output, {
+      overwrite: true, browserTimeoutMs: 90_000, maxRepairAttempts: 1, qualityProfile: "replica-strict"
+    })).rejects.toMatchObject({code:"E_QUALITY_GATE"});
+    const comparison = JSON.parse(await readFile(join(output,"evidence","attempt-0","visual-comparison.json"),"utf8"));
+    // The old opt-in-only gate missed this title mismatch despite high whole-page SSIM.
+    expect(comparison.summary.minimumSsim).toBeGreaterThanOrEqual(0.9);
+    expect(comparison.components.components).toEqual(expect.arrayContaining([
+      expect.objectContaining({id:"key-group",passed:true}),
+      expect.objectContaining({id:"key-title",passed:false,ssimThreshold:0.94,normalizedMaeThreshold:12/255})
     ]));
-    await access(join(output, "component-diff", "component-key-group.png"));
-    await access(join(output, "components", "summary.json"));
+    const source = JSON.parse(await readFile(join(output,"evidence","attempt-0","source-content-audit.json"),"utf8"));
+    expect(source.passed).toBe(true);
+    await expect(access(join(output,"final.pptx"))).rejects.toBeDefined();
   });
 });

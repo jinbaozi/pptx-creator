@@ -111,7 +111,7 @@ export function buildComponentRegions({ html, measurements, manifest, riskOnly =
     for (const element of slide.elements ?? []) {
       const measurement = componentMeasurement(measurements, element?.id, slideIndex);
       const reasons = componentRiskReasons(element, measurement);
-      if (element?.type === "chart" || element?.type === "group" || reasons.length > 0) {
+      if (["text", "table", "chart", "group"].includes(element?.type) || reasons.length > 0) {
         add(element.id, slideIndex, element.type, element.type, reasons);
       }
     }

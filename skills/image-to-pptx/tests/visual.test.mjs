@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
@@ -7,7 +8,7 @@ import { build } from "../scripts/image-to-pptx.mjs";
 import { validateOutput } from "../scripts/validate_output.mjs";
 
 const enabled = process.env.IMAGE_TO_PPTX_VISUAL === "1";
-const root = resolve(new URL("..", import.meta.url).pathname);
+const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
 
 test("replica-golden calibration clears the unchanged 0.90 bbox IoU gate", { skip: !enabled, timeout: 180_000 }, async () => {
   const output = await mkdtemp(join(tmpdir(), "image-to-pptx-golden-test-"));

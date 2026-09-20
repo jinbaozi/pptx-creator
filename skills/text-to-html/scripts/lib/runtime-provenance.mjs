@@ -5,6 +5,9 @@ import { readJson, sha256File, sha256Text, skillRoot } from "./utils.mjs";
 export const RUNTIME_COMPONENT_PATHS = Object.freeze({
   packageJson: "package.json",
   renderer: "scripts/lib/render.mjs",
+  chartPreview: "scripts/lib/chart-preview.mjs",
+  composition: "scripts/lib/composition.mjs",
+  layoutVariants: "scripts/lib/layout-variants.mjs",
   browserQa: "scripts/lib/qa.mjs",
   deckCss: "assets/deck.css",
   deckJs: "assets/deck.js"

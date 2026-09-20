@@ -1,3 +1,4 @@
+import { parseBoundedPath } from "./svg-path.mjs";
 import { relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { imageSize } from "image-size";
@@ -2777,7 +2778,21 @@ function svgNativeElements(node, measurement, classification) {
       return true;
     }
     if (tag === "path") {
-      const points = svgPathPoints(current.getAttribute("d"));
+      const d = current.getAttribute("d");
+      if (/[CQcq]/.test(d ?? "") || style.fill) {
+        const commands = parseBoundedPath(d, p => {
+          const transformed = point(p.x,p.y);
+          return {x:svgBox.x+(transformed.x-viewBox.x)*svgBox.w/viewBox.w,y:svgBox.y+(transformed.y-viewBox.y)*svgBox.h/viewBox.h};
+        });
+        if (!commands) return false;
+        const points = commands.flatMap(c=>c.points);
+        const x=Math.min(...points.map(p=>p.x)),y=Math.min(...points.map(p=>p.y));
+        const w=Math.max(...points.map(p=>p.x))-x,h=Math.max(...points.map(p=>p.y))-y;
+        if (!(w>0 && h>0)) return false;
+        native.push({type:"shape",id:baseId,shape:"rect",x,y,w,h,style:svgNativeStyle(style),customGeometry:commands.map(c=>({...c,points:c.points.map(p=>({x:(p.x-x)/w,y:(p.y-y)/h}))}))});
+        return true;
+      }
+      const points = svgPathPoints(d);
       if (!points || points.length < 2) return false;
       const transformed = points.filter((entry) => !entry.close).map(({ x, y }) => point(x, y));
       const closed = points.some((entry) => entry.close);
@@ -3221,7 +3236,7 @@ function convertMeasuredSlide(slideNode, lookup, slideId, options = {}) {
         const titleNode = slideNode.querySelector("h1, [data-pptx-kind='text'][data-typography='h1']");
         return titleNode ? textContent(titleNode) : "";
       })(),
-    notes: slideNode.getAttribute("data-notes") ?? "",
+    notes: slideNode.getAttribute("data-notes") ?? slideNode.querySelector(".speaker-notes, .presenter-notes")?.textContent ?? "",
     background: { type: "solid", color: "{colors.background}" },
     elements
   };
@@ -3547,7 +3562,7 @@ function convertReplicaSlide(slideNode, measurements, slideIndex, slideId) {
         const titleNode = slideNode.querySelector("h1, [data-pptx-kind='text'][data-typography='h1']");
         return titleNode ? textContent(titleNode) : "";
       })(),
-    notes: slideNode.getAttribute("data-notes") ?? "",
+    notes: slideNode.getAttribute("data-notes") ?? slideNode.querySelector(".speaker-notes, .presenter-notes")?.textContent ?? "",
     background: slideBackgroundPlan.background,
     elements,
     replicaUnsupportedEffects: unsupportedEffects,
@@ -3656,7 +3671,7 @@ function convertAutoLayoutSlide(slideNode, lookup, slideId) {
     id: slideId,
     type: slideNode.getAttribute("data-type") ?? "content",
     title: h1 ? textContent(h1) : slideNode.getAttribute("data-title") ?? "",
-    notes: slideNode.getAttribute("data-notes") ?? "",
+    notes: slideNode.getAttribute("data-notes") ?? slideNode.querySelector(".speaker-notes, .presenter-notes")?.textContent ?? "",
     background: { type: "solid", color: "{colors.background}" },
     elements
   };
@@ -3796,7 +3811,7 @@ function convertHybridSlide(slideNode, lookup, slideId) {
     id: slideId,
     type: slideNode.getAttribute("data-type") ?? "content",
     title: h1 ? textContent(h1) : slideNode.getAttribute("data-title") ?? "",
-    notes: slideNode.getAttribute("data-notes") ?? "",
+    notes: slideNode.getAttribute("data-notes") ?? slideNode.querySelector(".speaker-notes, .presenter-notes")?.textContent ?? "",
     background: { type: "solid", color: "{colors.background}" },
     elements
   };

@@ -1112,3 +1112,21 @@ describe("public argument and safety contracts", () => {
     });
   });
 });
+
+it('does not turn empty canvas into editable content', () => {
+ const m={deck:{size:{width:10,height:10}},slides:[{id:'s',elements:[{id:'r',type:'cropped-asset',x:1,y:1,w:2,h:2}]}]};
+ const result=calculateEditabilityCoverage({manifest:m});
+ expect(result.nativeObjectCoverage).toBe(0.96);
+ expect(result.contentSemanticEditabilityCoverage).toBe(0);
+ expect(result.perSlide[0].content.manifestObjectCount).toBe(1);
+ const media=calculateEditabilityCoverage({manifest:{...m,slides:[{id:'s',elements:[{id:'photo',type:'image',x:1,y:1,w:2,h:2}]}]}});
+ expect(media.perSlide[0].content.status).toBe('not-applicable');
+ expect(media.perSlide[0].content.replaceableMediaCount).toBe(1);
+});
+
+it('distinguishes geometric chart editing from native workbook semantics',()=>{
+ const chart={id:'chart',type:'chart',kind:'sparkline',x:1,y:1,w:5,h:3,data:[{label:'A',value:1},{label:'B',value:2}]};
+ const result=calculateEditabilityCoverage({manifest:{deck:{size:{width:10,height:10}},slides:[{id:'s',elements:[chart]}]}});
+ expect(result.contentSemanticEditabilityCoverage).toBe(.6);
+ expect(result.perSlide[0].content.representations.geometricChartCount).toBe(1);
+});

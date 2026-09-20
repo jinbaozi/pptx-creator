@@ -1,4 +1,5 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { runOoxmlTool } from "./lib/ooxml-tools.mjs";
 import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import JSZip from "jszip";
@@ -1156,6 +1157,8 @@ async function main() {
   await patchTextDirections(outputPath, textDirectionPatches);
   await patchTextRtl(outputPath, textRtlPatches);
   await patchTextStrokes(outputPath, textStrokePatches);
+  const customPaths = manifest.slides.map(slide => expandRenderableElements(slide.elements ?? []).filter(e=>e.customGeometry).map(e=>({id:e.id,customGeometry:e.customGeometry})));
+  if (customPaths.some(entries=>entries.length)) await runOoxmlTool("patch-paths",outputPath,customPaths);
   await applyPptxGroups(outputPath, manifest);
   const editabilityCounter = aggregateCounters(countersBySlide);
   const fontNames = collectFontNames(manifest, design).map((requested) => ({

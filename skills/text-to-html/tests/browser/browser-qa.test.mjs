@@ -101,3 +101,31 @@ test("browser QA closes Chromium after a navigation failure", async () => {
   );
   assert.equal(closed, true);
 });
+
+test('static chart previews retain values and pass measured geometry for every chart kind', {timeout:180000},async()=>{
+ const {buildDesignLock,buildReviewArtifactHashes}=await import('../../scripts/lib/plan.mjs');
+ const {path,plan}=await examplePlan('minimal');
+ for(const kind of ['horizontalBar','groupedBar','stackedBar','kpiGroup','sparkline','line','area']){
+  const variant=structuredClone(plan),slide=variant.slides[1];slide.intent='table-chart-diagram';slide.layoutArchetype='table-chart-diagram';
+  const claim={text:'Fixture data supplied for chart testing.',factStatus:'provided',sourceRefs:['source-brief']};
+  slide.slots={chart:{kind,data:[{label:'A',...(['horizontalBar','groupedBar','stackedBar'].includes(kind)?{series:{One:-2,Two:3}}:{value:-2}),claim},{label:'B',...(['horizontalBar','groupedBar','stackedBar'].includes(kind)?{series:{One:4,Two:2}}:{value:4}),claim}]},caption:claim};
+  variant.designIntent.lock=buildDesignLock(variant);for(const approval of Object.values(variant.review))approval.artifactHashes=buildReviewArtifactHashes(variant);
+  const output=await mkdtemp(join(tmpdir(),`chart-${kind}-`));await buildDeck(variant,path,output);
+  const qa=await runBrowserQa(output,{timeoutMs:90000,viewports:[{name:'standard',width:1280,height:720}]});
+  assert.equal(qa.status,'passed',`${kind}: ${JSON.stringify(qa.findings)}`);
+ }
+});
+
+
+test('full-width evidence layout is measured without losing its caption', {timeout:180000}, async()=>{
+ const {buildDesignLock,buildReviewArtifactHashes}=await import('../../scripts/lib/plan.mjs');
+ const {path,plan}=await examplePlan('complex');
+ const slide=plan.slides.find(item=>item.slots?.assetId);slide.composition={allowedVariants:['image-wide']};
+ plan.designIntent.lock=buildDesignLock(plan);for(const approval of Object.values(plan.review))approval.artifactHashes=buildReviewArtifactHashes(plan);
+ const output=await mkdtemp(join(tmpdir(),'composition-wide-'));await buildDeck(plan,path,output,{measureComposition:true});
+ const report=JSON.parse(await readFile(join(output,'composition-report.json'),'utf8'));
+ const selected=report.slides.find(item=>item.slideId===slide.id);
+ assert.match(selected.selected,/^image-wide\//);assert.equal(selected.candidates.length,2);
+ assert.equal(selected.candidates.find(item=>item.candidateId===selected.selected).hardErrors,0);
+ assert.ok((await readFile(join(output,'index.html'),'utf8')).includes(slide.slots.caption.text));
+});

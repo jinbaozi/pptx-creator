@@ -61,3 +61,5 @@ The command copies source files, performs OCR, scene, mask, and layer analysis, 
 ## Completion
 
 Treat the task as complete only when `qa-report.json` says `passed`, `final.pptx` exists, the preview pages were rendered from that exact digest, the strict analysis/QA schemas and artifact index validate, all declared local raster regions are bounded, and the protocol validator passes when the optional HTML package is emitted.
+
+Read [optimization-contract.md](references/optimization-contract.md) for the measured composition, content-fidelity, offline resource and target-evidence changes applicable to this Skill. Keep implementation evidence separate from unperformed real-corpus and target-software acceptance.

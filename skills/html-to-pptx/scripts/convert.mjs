@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { auditSourceContent } from "./lib/source-content-audit.mjs";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -89,9 +90,9 @@ const QUALITY_PROFILES = Object.freeze({
     minimumNativeObjectCoverage: MIN_NATIVE_COVERAGE,
     minimumSemanticEditabilityCoverage: 0.90,
     minimumSsim: 0.90,
-    maximumNormalizedMae: 0.05,
+    maximumNormalizedMae: DEFAULT_NORMALIZED_MAE_THRESHOLD,
     minimumComponentSsim: 0.94,
-    maximumComponentNormalizedMae: 0.05,
+    maximumComponentNormalizedMae: DEFAULT_NORMALIZED_MAE_THRESHOLD,
     componentSelection: "all",
     requireComponents: true
   })
@@ -116,6 +117,7 @@ const GENERATED_TOP_LEVEL = [
   "layout-safety-report.json",
   "pptx-geometry-report.json",
   "structure-fidelity-report.json",
+  "source-content-audit.json",
   "visual-comparison.json",
   "component-comparison.json",
   "component-regions.json",
@@ -1245,7 +1247,8 @@ function editabilityReport(intermediate, manifest, fallbacks, qualityProfile = Q
     const slideCounters = countersForSlide(slide, slideIndex);
     const level = editableLevel(slideCounters);
     const semanticPassed = qualityProfile.minimumSemanticEditabilityCoverage === null
-      || coverageSlide.semanticEditabilityCoverage >= qualityProfile.minimumSemanticEditabilityCoverage;
+      || (coverageSlide.semanticEditabilityCoverage >= qualityProfile.minimumSemanticEditabilityCoverage
+        && (coverageSlide.contentSemanticEditabilityCoverage ?? 1) >= qualityProfile.minimumSemanticEditabilityCoverage);
     return {
       slideIndex,
       slideId: slide.id,
@@ -1254,6 +1257,8 @@ function editabilityReport(intermediate, manifest, fallbacks, qualityProfile = Q
       nativeObjectCoverage: coverageSlide.nativeObjectCoverage,
       nativeCoverage: coverageSlide.nativeObjectCoverage,
       semanticEditabilityCoverage: coverageSlide.semanticEditabilityCoverage,
+      contentSemanticEditabilityCoverage: coverageSlide.contentSemanticEditabilityCoverage,
+      content: coverageSlide.content,
       semanticEvidence: coverageSlide.semanticEvidence,
       passed: level >= qualityProfile.minimumLevel
         && coverageSlide.nativeObjectCoverage >= qualityProfile.minimumNativeObjectCoverage
@@ -1268,6 +1273,7 @@ function editabilityReport(intermediate, manifest, fallbacks, qualityProfile = Q
   return {
     version: EDITABILITY_COVERAGE_VERSION,
     qualityProfile: qualityProfile.name,
+    contentSemanticEditabilityCoverage: coverage.contentSemanticEditabilityCoverage,
     level,
     targetLevel: qualityProfile.minimumLevel,
     passed: perSlide.length
@@ -2094,6 +2100,8 @@ export async function runConversion(inputPath, outputPath, options = {}) {
         `${JSON.stringify(structureFidelity, null, 2)}\n`,
         "utf8"
       );
+      const sourceContent = await auditSourceContent({measurements,manifest,pptxPath:candidatePath});
+      await writeFile(join(attemptDir, "source-content-audit.json"), JSON.stringify(sourceContent,null,2)+"\n");
       const renderDir = join(attemptDir, "render");
       const preview = await renderPreview(candidatePath, renderDir);
       const sourceScreenshots = join(sourceEvidenceDir, "html-preview");
@@ -2127,6 +2135,7 @@ export async function runConversion(inputPath, outputPath, options = {}) {
       const passed = layout.summary.criticalCount === 0
         && geometry.summary.criticalCount === 0
         && structureFidelity.summary.criticalCount === 0
+        && (qualityProfile.name !== "replica-strict" || sourceContent.passed)
         && visual.summary.passed
         && componentsPassed
         && fullSlideRasterPassed
@@ -2138,6 +2147,7 @@ export async function runConversion(inputPath, outputPath, options = {}) {
         layout: layout.summary,
         geometry: geometry.summary,
         structureFidelity: structureFidelity.summary,
+        sourceContent: {passed:sourceContent.passed,status:sourceContent.status},
         visual: visual.summary,
         components: componentVisual?.summary ?? { status: "disabled", passed: true },
         qualityProfile: qualityProfile.name,
@@ -2162,6 +2172,7 @@ export async function runConversion(inputPath, outputPath, options = {}) {
           layoutWire,
           geometry,
           structureFidelity,
+          sourceContent,
           visual,
           editability,
           preview,
@@ -2201,6 +2212,7 @@ export async function runConversion(inputPath, outputPath, options = {}) {
       `${JSON.stringify(success.structureFidelity, null, 2)}\n`,
       "utf8"
     );
+    await writeFile(join(outputDir,"source-content-audit.json"),JSON.stringify(success.sourceContent,null,2)+"\n");
     await writeFile(
       join(outputDir, "visual-comparison.json"),
       `${JSON.stringify(success.visual, null, 2)}\n`,
@@ -2285,6 +2297,8 @@ export async function runConversion(inputPath, outputPath, options = {}) {
         layoutSafety: success.layout.summary,
         pptxGeometry: success.geometry.summary,
         structureFidelity: success.structureFidelity.summary,
+        contentCorrectness: {passed:success.sourceContent.passed,status:success.sourceContent.status},
+        targetSoftware: {powerpoint:"not-verified"},
         visual: {
           ...success.visual.summary,
           components: success.visual.components?.summary ?? { status: "disabled", passed: true }
@@ -2316,6 +2330,7 @@ export async function runConversion(inputPath, outputPath, options = {}) {
       "html-layout-report.json",
       "pptx-geometry-report.json",
       "structure-fidelity-report.json",
+  "source-content-audit.json",
       "visual-comparison.json",
       ...(success.visual.components ? ["component-comparison.json"] : []),
       "component-regions.json",
@@ -2356,6 +2371,7 @@ export async function runConversion(inputPath, outputPath, options = {}) {
       "layout-safety-report.json",
       "pptx-geometry-report.json",
       "structure-fidelity-report.json",
+  "source-content-audit.json",
       "visual-comparison.json",
       ...(success.visual.components ? ["component-comparison.json", "component-regions.json"] : ["component-regions.json"]),
       "html-layout-report.json",

@@ -186,16 +186,21 @@ export function normalizeMeasuredSlides(rawSlides = []) {
 
 export function buildMeasurementsDocument({
   source,
+  sourceSha256 = null,
   viewport = DEFAULT_VIEWPORT,
   slideSize = SLIDE_SIZE,
   elements,
   slides = [],
+  sourceContent = [],
+  sourceNotes = [],
+  sourceObjects = [],
   runtime = null,
   measuredAt = new Date().toISOString()
 }) {
   return {
     version: MEASUREMENT_VERSION,
     source,
+    sourceSha256,
     measuredAt,
     slideSize: {
       preset: slideSize.preset ?? "wide",
@@ -206,6 +211,9 @@ export function buildMeasurementsDocument({
     viewport: { ...viewport },
     ...(runtime && typeof runtime === "object" ? { runtime: { ...runtime } } : {}),
     slides: normalizeMeasuredSlides(slides),
+    sourceContent,
+    sourceNotes,
+    sourceObjects,
     elements: normalizeMeasuredElements(elements, viewport, slideSize)
   };
 }

@@ -18,7 +18,7 @@ import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { buildHtmlPackage } from "./build_html_package.mjs";
 import { renderPptx } from "./render_pptx.mjs";
-import { reconstructionRepairSafety, validateOutput, validateReconstructionPlan } from "./validate_output.mjs";
+import { reconstructionRepairSafety, validateFontInventory, validateOutput, validateReconstructionPlan } from "./validate_output.mjs";
 
 const execFileAsync = promisify(execFile);
 const SKILL_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -111,7 +111,7 @@ async function atomicCopyDirectory(source, target) {
 }
 
 export async function removeIncompleteDelivery(output) {
-  for (const name of ["final.pptx", "preview", "html-package", "run.json", "qa-report.json"]) {
+  for (const name of ["final.pptx", "preview", "html-package", "run.json", "qa-report.json", "verification-state.json"]) {
     await rm(join(output, name), { recursive: true, force: true });
   }
 }
@@ -237,6 +237,10 @@ function parseBuild(argv) {
     if (value === "--output") options.output = argv[++index];
     else if (value === "--title") options.title = argv[++index];
     else if (value === "--langs") options.langs = argv[++index];
+    else if (value === "--ocr-provider") options.ocrProvider = argv[++index];
+    else if (value === "--model-manifest") options.modelManifest = argv[++index];
+    else if (value === "--layout-model-manifest") options.layoutModelManifest = argv[++index];
+    else if (value === "--corrections") options.corrections = argv[++index];
     else if (value === "--ocr-threshold") options.ocrThreshold = Number(argv[++index]);
     else if (value === "--max-repairs") options.maxRepairs = Number(argv[++index]);
     else if (value === "--html-package") options.htmlPackage = true;
@@ -519,6 +523,8 @@ function noObservableRouteDelta(currentVisual, candidateVisual, appliedActions =
 }
 
 async function runCandidate({ python, output, analysis, iteration, attemptId = String(iteration), appliedActions = [] }) {
+  // Reject stale font lineage before expensive rendering or candidate selection.
+  await validateFontInventory(output, analysis, {fontInventory:analysis.fontInventoryRef});
   const attempt = join(output, "reports", `attempt-${attemptId}`);
   await mkdir(attempt, { recursive: true });
   const analysisPath = join(attempt, "analysis.json");
@@ -877,6 +883,14 @@ async function publishRun({ output, best, history, maxRepairs, htmlPackage }) {
   if (passed && htmlPackage) {
     html = await buildHtmlPackage(join(output, "analysis.json"), qaPath, join(output, "html-package"));
   }
+  await writeJson(join(output, "verification-state.json"), {
+    version: "1.0.0", kind: "independent-verification-dimensions",
+    pptxSha256: await digest(pptxPath),
+    visualConsistency: {status: best.visual.status, metric: best.visual.ssim},
+    contentCorrectness: {status: "not-independently-verified", basis: "source-roundtrip-ocr-consistency"},
+    semanticEditability: {status: best.editability.status, level: best.editability.level},
+    targetSoftware: {status: "unverified", application: "PowerPoint", editValidation: "not-performed"}
+  });
   const qaDigest = await digest(qaPath);
   const previewSummary = {
     directory: `${previewName}/`,
@@ -953,7 +967,11 @@ export async function build(options) {
       "--annotations-dir", join(output, "reports", "low-confidence"),
       "--title", options.title || basename(inputs[0], extname(inputs[0])),
       "--langs", options.langs,
-      "--ocr-threshold", String(options.ocrThreshold)
+      "--ocr-threshold", String(options.ocrThreshold),
+      ...(options.ocrProvider ? ["--ocr-provider", options.ocrProvider] : []),
+      ...(options.modelManifest ? ["--model-manifest", resolve(options.modelManifest)] : []),
+      ...(options.layoutModelManifest ? ["--layout-model-manifest", resolve(options.layoutModelManifest)] : []),
+      ...(options.corrections ? ["--corrections", resolve(options.corrections)] : [])
     ], { code: "E_ANALYSIS" });
     let analysis = JSON.parse(await readFile(analysisPath, "utf8"));
     await writeJson(join(output, "design-tokens.json"), analysis.designTokens);

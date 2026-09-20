@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { cp, mkdtemp } from "node:fs/promises";
@@ -8,7 +9,7 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 const enabled = process.env.IMAGE_TO_PPTX_ISOLATION === "1";
-const root = resolve(new URL("..", import.meta.url).pathname);
+const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
 
 test("a copied Skill installs and runs without sibling Skills", { skip: !enabled, timeout: 240_000 }, async () => {
   const parent = await mkdtemp(join(tmpdir(), "image-to-pptx-isolation-"));

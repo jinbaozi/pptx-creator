@@ -354,6 +354,12 @@ describe("rich text, table fidelity, and native chart modes", () => {
       expect(slideXml).toContain("table__caption");
       expect(relsXml).toContain("https://example.com");
       expect(relsXml).toContain("https://example.com/cell");
+      const audit=await auditStructureFidelity({manifest,pptxPath:join(root,"rich-table.pptx")});
+      expect(audit.tables[0]).toMatchObject({passed:true,sourceCellCount:5,retainedCellTextCount:5});
+      zip.file("ppt/slides/slide1.xml",slideXml.replace('gridSpan="2"','gridSpan="1"'));
+      const broken=join(root,"broken-table.pptx");await writeFile(broken,await zip.generateAsync({type:"nodebuffer"}));
+      const brokenAudit=await auditStructureFidelity({manifest,pptxPath:broken});
+      expect(brokenAudit.tables[0].errors).toContain("cell-merge");
     } finally {
       await rm(root, { recursive: true, force: true });
     }

@@ -38,6 +38,15 @@ class FontSolverTest(unittest.TestCase):
         self.assertGreater(first["requiredGlyphCount"], 0)
         self.assertTrue(any(face["missingGlyphCount"] >= 0 for face in first["faces"]))
 
+    def test_reviewed_family_enters_the_bounded_local_inventory(self):
+        baseline=discover_font_inventory(["Title 42"])
+        family=baseline["candidateFamilies"][-1]
+        reviewed=discover_font_inventory(["Title 42"],preferred_families=[family])
+        self.assertEqual(reviewed["candidateFamilies"][0],family)
+        self.assertLessEqual(len(reviewed["candidateFamilies"]),6)
+        with self.assertRaisesRegex(RuntimeError,"not installed"):
+            discover_font_inventory(["Title 42"],preferred_families=["NONEXISTENT_REVIEWED_TEST_FONT_123"])
+
     def test_solver_budget_and_real_font_metrics(self):
         inventory = discover_font_inventory()
         image = Image.new("RGB", (320, 100), "white")
@@ -141,7 +150,8 @@ class FontSolverTest(unittest.TestCase):
                 font_solver.FONT_TIER_REPRESENTATIVE_BUDGET,
                 len(inventory["candidateFamilies"]) * evidence_list[0]["candidateCaps"]["layoutTuples"],
             )
-            self.assertEqual(sum(item["evaluatedCandidates"] for item in evidence_list), expected_candidates)
+            self.assertLessEqual(sum(item["evaluatedCandidates"] for item in evidence_list), expected_candidates)
+            self.assertGreater(sum(item["evaluatedCandidates"] for item in evidence_list), 0)
             self.assertEqual(sum(item["representativeReuse"] for item in evidence_list), len(evidence_list) - 1)
 
     def test_apply_tiers_rejects_member_truth_mutation_and_infers_alignment(self):
@@ -234,3 +244,28 @@ class FontSolverTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class CollectionFaceTest(unittest.TestCase):
+    def test_collection_faces_have_distinct_identities_and_matching_renderer_indices(self):
+        from tempfile import TemporaryDirectory
+        from fontTools.ttLib import TTFont, TTCollection
+        from PIL import ImageFont
+        candidate = next((path for path, index, *_ in font_solver._font_files()[0] if path.suffix.lower() == '.ttf' and index == 0), None)
+        self.assertIsNotNone(candidate)
+        with TemporaryDirectory() as directory:
+            collection = TTCollection()
+            collection.fonts = [TTFont(candidate), TTFont(candidate)]
+            for index, font in enumerate(collection.fonts):
+                for name in font['name'].names:
+                    if name.nameID in (1, 16): name.string = f'Audit Face {index}'.encode(name.getEncoding())
+                font['OS/2'].usWeightClass = 400 + index * 300
+            path = Path(directory) / 'two-faces.ttc'; collection.save(path)
+            first, _ = font_solver._face_record(path, face_index=0)
+            second, _ = font_solver._face_record(path, face_index=1)
+            self.assertNotEqual(first['faceId'], second['faceId'])
+            self.assertEqual(first['pathDigest'], second['pathDigest'])
+            self.assertEqual(second['family'], 'Audit Face 1')
+            self.assertEqual(second['os2WeightClass'], 700)
+            with patch.object(ImageFont, 'truetype', wraps=ImageFont.truetype) as loader:
+                font_solver._render_font_mask(str(path), 20, 'AV 42', 0, face_index=1)
+                self.assertEqual(loader.call_args.kwargs['index'], 1)

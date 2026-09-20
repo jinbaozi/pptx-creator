@@ -4,7 +4,7 @@ const VARIANT_CATALOG = Object.freeze({
   cover: ["cover-hero"],
   dashboard: ["metrics-standard", "metrics-rail", "metrics-emphasis"],
   "editorial-split": ["split-balanced", "split-wide-left", "split-flat"],
-  "evidence-image": ["image-led", "image-caption"],
+  "evidence-image": ["image-led", "image-caption", "image-wide"],
   "executive-summary": ["summary-stack", "summary-offset", "summary-flat"],
   "hero-statement": ["statement-left", "statement-centered", "statement-ambient"],
   "metric-focus": ["metrics-standard", "metrics-emphasis", "metrics-rail"],
@@ -29,6 +29,7 @@ const FAMILY_BY_VARIANT = Object.freeze({
   "split-flat": "split",
   "image-led": "image",
   "image-caption": "image",
+  "image-wide": "image",
   "summary-stack": "summary",
   "summary-offset": "summary",
   "summary-flat": "summary",
@@ -60,6 +61,7 @@ const SILHOUETTE_BY_VARIANT = Object.freeze({
   "split-flat": "split-flat",
   "image-led": "image-led",
   "image-caption": "image-caption",
+  "image-wide": "image-full-width-evidence",
   "summary-stack": "summary-stack",
   "summary-offset": "summary-offset",
   "summary-flat": "summary-flat",
@@ -132,7 +134,7 @@ function candidateScore(slide, variant, index, candidateCount, state) {
  * Selects a stable visual variant without changing the reviewed slide content.
  * The previous family is only used to avoid repetitive adjacent silhouettes.
  */
-export function buildLayoutVariantPlan(slides, policy = {}) {
+export function buildLayoutVariantPlan(slides, policy = {}, choices = {}) {
   const maxConsecutive = policy.renderControls?.maxConsecutiveFamily ?? 2;
   const poolSize = policy.renderControls?.variantPool ?? 2;
   const plan = new Map();
@@ -157,12 +159,18 @@ export function buildLayoutVariantPlan(slides, policy = {}) {
       silhouette: slide.type,
       score: 0
     };
+    if (choices[slide.id]) {
+      const choice = choices[slide.id];
+      if (!candidatesFor(slide).includes(choice.id)) throw new Error(`Unapproved variant ${choice.id}`);
+      selected.variant = choice.id; selected.family = FAMILY_BY_VARIANT[choice.id]; selected.silhouette = SILHOUETTE_BY_VARIANT[choice.id];
+    }
     const variant = selected.variant;
     const family = selected.family;
     const silhouette = selected.silhouette;
     consecutiveFamily = family === previousFamily ? consecutiveFamily + 1 : 1;
     plan.set(slide.id, Object.freeze({
       id: variant,
+      spacing: choices[slide.id]?.spacing ?? "normal",
       family,
       silhouette,
       selectionScore: Number(selected.score.toFixed(3)),

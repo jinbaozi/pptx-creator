@@ -73,13 +73,13 @@ describe("SVG fidelity boundary", () => {
       #svg-text-bearing { left: 600px; }
     </style></head><body><section class="pptx-slide" data-slide-id="slide-001">
       <svg id="svg-chart" data-pptx-id="svg-chart" data-pptx-kind="chart" viewBox="0 0 100 100">
-        <path d="M5 90 C20 10 80 10 95 90 Z" fill="#2457E6" />
+        <path d="M5 90 A45 40 0 0 1 95 90 Z" fill="#2457E6" />
       </svg>
       <svg id="svg-architecture" data-pptx-id="svg-architecture" data-pptx-kind="architecture" viewBox="0 0 100 100">
-        <path d="M5 95 C30 5 70 5 95 95 Z" fill="#14B8A6" />
+        <path d="M5 95 A45 40 0 0 1 95 95 Z" fill="#14B8A6" />
       </svg>
       <svg id="svg-text-bearing" data-pptx-id="svg-text-bearing" data-pptx-text-bearing="true" viewBox="0 0 100 100">
-        <path d="M5 90 C20 20 80 20 95 90 Z" fill="#F59E0B" />
+        <path d="M5 90 A45 40 0 0 1 95 90 Z" fill="#F59E0B" />
       </svg>
     </section></body></html>`);
     try {
@@ -380,4 +380,19 @@ describe("SVG fidelity boundary", () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+});
+
+browserIt('converts bounded cubic and quadratic paths to native custom geometry',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'native-curves-'));const input=join(root,'index.html');
+ try{
+  const html='<html><body><section class="pptx-slide" style="width:1280px;height:720px"><svg id="curves" viewBox="0 0 100 100" style="width:200px;height:200px"><path id="curve" d="M5 90 C20 10 80 10 95 90 Q50 60 5 90 Z" fill="#2457E6"/></svg></section></body></html>';
+  await writeFile(input,html);const measured=await measureHtmlFile(input,{replica:true,totalTimeoutMs:90000});
+  const manifest=convertHtmlToManifest(html,{measurements:measured,designMode:'replica',designSystemSource:designSource});
+  const curve=manifest.slides[0].elements.find(e=>e.id==='curve');expect(curve?.customGeometry.map(c=>c.kind)).toEqual(['move','cubic','quadratic','close']);
+  const zip=await renderManifest(root,manifest);const xml=await zip.file('ppt/slides/slide1.xml').async('string');
+  const shape=xml.match(/<p:sp>[\s\S]*?name="curve"[\s\S]*?<\/p:sp>/)?.[0];
+  expect(shape.indexOf('<a:custGeom')).toBeLessThan(shape.indexOf('<a:solidFill'));
+  expect(xml).toContain('a:custGeom');expect(xml).toContain('a:cubicBezTo');expect(xml).toContain('a:quadBezTo');
+  const audit=await auditStructureFidelity({manifest,pptxPath:join(root,'deck.pptx')});expect(audit.summary.blocked).toBe(false);
+ }finally{await rm(root,{recursive:true,force:true});}
 });

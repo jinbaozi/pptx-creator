@@ -468,6 +468,10 @@ export function validateNativeChartData(element) {
     throw new Error(`native chart mode does not support ${String(element.kind ?? "missing")}; use fidelity-first primitives`);
   }
   const series = strictNativeSeriesData(element);
+  const axis=element.style ?? {};
+  for (const key of ["valAxisMinVal","valAxisMaxVal","valAxisMajorUnit"]) if (axis[key] !== undefined && !Number.isFinite(axis[key])) throw new Error(`chart ${element.id} ${key} must be finite`);
+  if (axis.valAxisMajorUnit !== undefined && axis.valAxisMajorUnit <= 0) throw new Error("chart major unit must be positive");
+  if (axis.valAxisMinVal !== undefined && axis.valAxisMaxVal !== undefined && axis.valAxisMinVal >= axis.valAxisMaxVal) throw new Error("chart axis domain must increase");
   if (["groupedBar", "stackedBar"].includes(element.kind) && series.length === 1 && element.data.some((point) => Object.prototype.hasOwnProperty.call(point, "value"))) {
     throw new Error(`chart ${element.id ?? "chart"} ${element.kind} requires series data`);
   }
@@ -495,6 +499,7 @@ export function nativeChartSpec(element, designTokens = {}) {
     ...(palette.length > 0 ? { chartColors: palette } : {}),
     showLegend: style.showLegend !== false,
     showValue: style.showValues !== false,
+    ...Object.fromEntries(["valAxisMinVal", "valAxisMaxVal", "valAxisMajorUnit"].filter((key) => Number.isFinite(style[key])).map((key) => [key, style[key]])),
     ...(style.showTitle ? { showTitle: true, title: String(style.title ?? element.title ?? "") } : {}),
     ...(style.fontFamily ? {
       catAxisLabelFontFace: String(style.fontFamily),

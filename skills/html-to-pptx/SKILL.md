@@ -196,3 +196,5 @@ Read [font-and-office.md](references/font-and-office.md) when target-office
 rendering differs from the Chromium baseline.
 Read [provenance.md](references/provenance.md) when auditing implementation
 origin, license, or independence.
+
+Read [optimization-contract.md](references/optimization-contract.md) for the measured composition, content-fidelity, offline resource and target-evidence changes applicable to this Skill. Keep implementation evidence separate from unperformed real-corpus and target-software acceptance.

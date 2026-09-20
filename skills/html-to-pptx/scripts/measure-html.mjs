@@ -1,4 +1,5 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, writeFile, readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
@@ -165,6 +166,7 @@ function parseArgs(argv) {
 
 export async function measureHtmlFile(inputPath, options = {}) {
   const resolvedInput = resolve(inputPath);
+  const sourceSha256 = createHash("sha256").update(await readFile(resolvedInput)).digest("hex");
   const viewport = {
     width: options.viewportWidth ?? DEFAULT_VIEWPORT.width,
     height: options.viewportHeight ?? DEFAULT_VIEWPORT.height
@@ -586,7 +588,7 @@ export async function measureHtmlFile(inputPath, options = {}) {
           if (tag === "path") {
             const d = String(child.getAttribute("d") ?? "");
             const fill = String(computed.fill ?? child.getAttribute("fill") ?? "none").toLowerCase();
-            if (!nativePath.test(d) || fill !== "none") {
+            if ((!nativePath.test(d) && (!/^[MmLlHhVvCcQqZz0-9eE+.,\s-]+$/.test(d) || !/[CQcq]/.test(d))) || d.length > 16384 || computed.fillRule === "evenodd") {
               native = false;
               tierBCompatible = false;
             }
@@ -1463,6 +1465,8 @@ export async function measureHtmlFile(inputPath, options = {}) {
         : allSourceSlides;
       const raw = [];
       const rawSlides = [];
+      const sourceContent = [];
+      const sourceIds = new WeakMap();
 
       sourceSlides.forEach((slide) => {
         const slideIndex = allSourceSlides.indexOf(slide);
@@ -1497,6 +1501,7 @@ export async function measureHtmlFile(inputPath, options = {}) {
           const transformGeometry = transformGeometryFor(node, style, rect, slideRect);
           const generatedId = `html-${String(slideIndex + 1).padStart(3, "0")}-${String(nodeIndex + 1).padStart(3, "0")}`;
           const id = node.getAttribute("data-pptx-id") || node.getAttribute("data-id") || node.id || generatedId;
+          sourceIds.set(node, id);
           const tagName = node.tagName.toLowerCase();
           const nodeMeta = domSnapshotMetadata(node) ?? slideMeta;
           const pseudoBeforeMeasurement = replicaMode
@@ -1676,7 +1681,43 @@ export async function measureHtmlFile(inputPath, options = {}) {
         });
       });
 
-      return { elements: raw, slides: rawSlides };
+      const selectedSlide = slides[visibleSlideIndex] ?? document.body;
+      const walker = document.createTreeWalker(selectedSlide, NodeFilter.SHOW_TEXT);
+      let textNode;
+      while ((textNode = walker.nextNode())) {
+        const parent = textNode.parentElement;
+        if (!parent || parent.closest("script,style,noscript,.speaker-notes,.presenter-notes") || !textNode.textContent.trim()) continue;
+        const style = getComputedStyle(parent);
+        if (style.visibility === "hidden" || style.display === "none" || Number(style.opacity) === 0) continue;
+        const range = document.createRange(); range.selectNodeContents(textNode);
+        const rect = range.getBoundingClientRect();
+        if (!rect.width || !rect.height) continue;
+        let owner = parent;
+        while (owner && !sourceIds.has(owner)) owner = owner.parentElement;
+        const structured = parent.closest("[data-pptx-chart],table,[data-pptx-kind='chart']");
+        let text = textNode.textContent;
+        if (style.textTransform === "uppercase") text = text.toUpperCase();
+        if (style.textTransform === "lowercase") text = text.toLowerCase();
+        const rootRect = selectedSlide.getBoundingClientRect();
+        sourceContent.push({id:`source-${visibleSlideIndex}-${sourceContent.length}`,slideIndex:visibleSlideIndex,ownerId:sourceIds.get(owner) ?? null,
+          structuredOwnerId:sourceIds.get(structured) ?? structured?.getAttribute("data-pptx-id") ?? null,text,
+          box:{x:rect.left-rootRect.left,y:rect.top-rootRect.top,w:rect.width,h:rect.height}});
+      }
+      const sourceObjects=[...selectedSlide.querySelectorAll('[data-pptx-kind],table,img')].flatMap(element=>{
+        const kind=element.getAttribute('data-pptx-kind')??(element.tagName.toLowerCase()==='img'?'image':'table');
+        if(kind==='text'||element.closest('[data-layout-role="decoration"]'))return [];
+        const structuredParent=element.parentElement?.closest('[data-pptx-chart],table');
+        if(structuredParent)return [];
+        const rect=element.getBoundingClientRect(),style=getComputedStyle(element);
+        if((kind==='line'||kind==='connector'?(!rect.width&&!rect.height):(!rect.width||!rect.height))||style.visibility==='hidden'||Number(style.opacity)===0)return [];
+        const id=element.getAttribute('data-pptx-id')??element.id??sourceIds.get(element);
+        const resolvedId=id||sourceIds.get(element);
+        if(!resolvedId)return [];
+        const rootRect=selectedSlide.getBoundingClientRect();
+        return [{id:resolvedId,kind,slideIndex:visibleSlideIndex,box:{x:rect.left-rootRect.left,y:rect.top-rootRect.top,w:rect.width,h:rect.height}}];
+      });
+      const sourceNotes = [{slideIndex:visibleSlideIndex,text:selectedSlide.getAttribute("data-notes") ?? selectedSlide.querySelector(".speaker-notes,.presenter-notes")?.textContent ?? ""}];
+      return { elements: raw, slides: rawSlides, sourceContent, sourceNotes, sourceObjects };
     }, {
       measureSelector: replica ? "*" : selector,
       replicaMode: replica,
@@ -1710,10 +1751,14 @@ export async function measureHtmlFile(inputPath, options = {}) {
 
     return buildMeasurementsDocument({
       source: resolvedInput,
+      sourceSha256,
       viewport,
       slideSize,
       elements,
       slides: rawSlides,
+      sourceContent: measuredSlides.flatMap(item => item.sourceContent ?? []),
+      sourceNotes: measuredSlides.flatMap(item => item.sourceNotes ?? []),
+      sourceObjects: measuredSlides.flatMap(item => item.sourceObjects ?? []),
       runtime: {
         browser: "chromium",
         chromiumVersion: page.context().browser()?.version() ?? "unknown",

@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
@@ -16,7 +17,7 @@ test("CLI rejects a build without any source image", async () => {
   let error;
   try {
     await execFileAsync(process.execPath, ["scripts/image-to-pptx.mjs", "build", "--output", outputDir], {
-      cwd: new URL("..", import.meta.url).pathname
+      cwd: fileURLToPath(new URL("..", import.meta.url))
     });
   } catch (caught) {
     error = caught;

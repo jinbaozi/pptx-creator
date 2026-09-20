@@ -53,6 +53,7 @@ from layer_recovery import analyze_layers, infer_layers
 from font_solver import (
     apply_typography_tiers,
     build_tier_requirements,
+    classify_text_tier,
     discover_font_inventory,
     refresh_font_inventory,
     serializable_inventory,
@@ -2310,40 +2311,14 @@ def relative(path: Path, root: Path) -> str:
     return path.resolve().relative_to(root.resolve()).as_posix()
 
 
-def analyze_slide(
-    source: Path,
-    normalized_path: Path,
-    slide_index: int,
-    root: Path,
-    assets_dir: Path,
-    annotations_dir: Path,
-    langs: str,
-    threshold: float,
-    target_size: tuple[int, int],
-    runtime: dict[str, Any] | None = None,
-    provider: OcrProvider | None = None,
-    font_inventory: dict[str, Any] | None = None,
-) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]], dict[str, Any]]:
-    original = load_source(source)
-    target_width, target_height = target_size
-    normalized = original.resize(target_size, Image.Resampling.LANCZOS)
-    if font_inventory is None:
-        try:
-            font_inventory = discover_font_inventory()
-        except RuntimeError as error:
-            fail("E_FONT_RUNTIME", str(error))
-    if font_inventory.get("runtime", {}).get("fontTools", {}).get("status") != "available":
-        fail(
-            "E_FONT_RUNTIME",
-            "fontTools is required for deterministic font inventory; install the pinned requirements",
-        )
-    normalized_path.parent.mkdir(parents=True, exist_ok=True)
-    normalized.save(normalized_path)
-    normalized_source_digest = sha256(normalized_path)
-    background = edge_background(normalized)
-    palette = dominant_palette(normalized)
+def prepare_recognition(normalized, langs, threshold, provider=None, runtime=None):
+    """Recognize once before bounded family selection; no second OCR pass."""
     orientation = orientation_metadata(normalized)
-    slide_runtime = runtime or validate_ocr_runtime(langs, orientation)
+    if provider is not None and getattr(provider, "name", "") == "rapidocr-onnxruntime":
+        requested = requested_language_tokens(langs)
+        slide_runtime = {"engine":provider.name,"version":provider.runtime_version,"provider":{"name":provider.name,"contract":"OcrProvider","wholePagePsm":11,"regionPsms":[6,7,8,10,13],"optionalProviders":OPTIONAL_PROVIDER_METADATA},"langs":langs,"requestedLanguages":requested,"resolvedLanguages":requested,"resolutionEvidence":{"mode":"explicit","detectedScript":orientation.get("script"),"detectionStatus":orientation.get("status"),"detectionSource":"local-model-manifest","mapping":"explicit-request"},"availableLanguages":provider.resources["languages"],"languagePacks":provider.resources["languages"]}
+    else:
+        slide_runtime = runtime or validate_ocr_runtime(langs, orientation)
     resolved_langs = str(slide_runtime["langs"])
     language_info = language_metadata(
         slide_runtime["requestedLanguages"],
@@ -2365,9 +2340,57 @@ def analyze_slide(
         resolved_langs,
         provider,
     )
+    return orientation, slide_runtime, resolved_langs, language_info, words, lines, region_ocr_report
+
+
+def analyze_slide(
+    source: Path,
+    normalized_path: Path,
+    slide_index: int,
+    root: Path,
+    assets_dir: Path,
+    annotations_dir: Path,
+    langs: str,
+    threshold: float,
+    target_size: tuple[int, int],
+    runtime: dict[str, Any] | None = None,
+    provider: OcrProvider | None = None,
+    corrections: dict[str, Any] | None = None,
+    layout_provider: Any | None = None,
+    font_inventory: dict[str, Any] | None = None,
+    prepared_recognition: tuple | None = None,
+) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]], dict[str, Any]]:
+    original = load_source(source)
+    target_width, target_height = target_size
+    normalized = original.resize(target_size, Image.Resampling.LANCZOS)
+    normalized_path.parent.mkdir(parents=True, exist_ok=True)
+    normalized.save(normalized_path)
+    normalized_source_digest = sha256(normalized_path)
+    background = edge_background(normalized)
+    palette = dominant_palette(normalized)
+    orientation, slide_runtime, resolved_langs, language_info, words, lines, region_ocr_report = prepared_recognition or prepare_recognition(normalized, langs, threshold, provider, runtime)
+    if font_inventory is None:
+        try:
+            font_inventory = discover_font_inventory([line["text"] for line in lines])
+        except RuntimeError as error:
+            fail("E_FONT_RUNTIME", str(error))
+    if font_inventory.get("runtime", {}).get("fontTools", {}).get("status") != "available":
+        fail(
+            "E_FONT_RUNTIME",
+            "fontTools is required for deterministic font inventory; install the pinned requirements",
+        )
     shapes, connectors = exact_color_components(normalized, background, COLOR_TOLERANCE)
     slide_id = f"slide-{slide_index:03d}"
     source_id = f"source-{slide_index:03d}"
+    applied_corrections = []
+    if corrections:
+        from corrections import correct_lines
+        try:
+            applied_corrections = correct_lines(lines,source,slide_id,normalized.size,corrections)
+        except ValueError as error:
+            fail("E_CORRECTION",str(error))
+        (root / "reports").mkdir(parents=True,exist_ok=True)
+        (root / "reports" / f"corrections-{slide_id}.json").write_text(json.dumps({"version":"1.0.0","applied":applied_corrections},ensure_ascii=False,indent=2),encoding="utf-8")
     source_digest = sha256(source)
     objects: list[dict[str, Any]] = []
     degradations: list[dict[str, Any]] = []
@@ -2405,6 +2428,16 @@ def analyze_slide(
     )
     for candidate in candidates:
         candidate["id"] = f"{slide_id}-{candidate['id']}"
+    if layout_provider:
+        from layout_candidates import normalize_layout_results
+        try:
+            raw_layout = layout_provider.recognize(normalized_path)
+            layout_evidence = normalize_layout_results(raw_layout,slide_id,lines,target_size)
+            candidates.extend(layout_evidence["componentCandidates"])
+            (root / "reports").mkdir(parents=True,exist_ok=True)
+            (root / "reports" / f"layout-candidates-{slide_index:03d}.json").write_text(json.dumps({**layout_evidence,"sourceSha256":source_digest,"provider":layout_provider.name,"runtimeVersion":layout_provider.runtime_version,"runtimeVersions":layout_provider.runtime_versions,"resources":layout_provider.resources},ensure_ascii=False,indent=2),encoding="utf-8")
+        except Exception as error:
+            fail("E_LAYOUT_RUNTIME",str(error))
 
     # Determine final OCR disposition before ownership claims are built. Only
     # lines that will become editable text may claim native_text pixels;
@@ -2527,6 +2560,19 @@ def analyze_slide(
     }
     tier_requirements = build_tier_requirements(lines, normalized.height)
     font_page_budget["tierRequirements"] = tier_requirements
+    font_overrides = {entry["objectId"]:entry["fontFamily"] for entry in applied_corrections if entry.get("fontFamily")}
+    tier_fonts = {}
+    for number, item in enumerate(lines,1):
+        object_ref = f"{slide_id}-text-{number:03d}"
+        if object_ref in font_overrides:
+            tier_name = classify_text_tier(item,normalized.height)[0]
+            if tier_name in tier_fonts and tier_fonts[tier_name] != font_overrides[object_ref]:
+                fail("E_CORRECTION_FONT_TIER", "conflicting font overrides in one typography tier")
+            tier_fonts[tier_name] = font_overrides[object_ref]
+    for number, item in enumerate(lines,1):
+        tier_name = classify_text_tier(item,normalized.height)[0]
+        if tier_name in tier_fonts and font_overrides.get(f"{slide_id}-text-{number:03d}") != tier_fonts[tier_name]:
+            fail("E_CORRECTION_FONT_TIER", "font corrections must explicitly cover every object in the affected typography tier")
     for number, line in enumerate(lines, 1):
         target_box = Box(**line["pixelBox"])
         object_id = f"{slide_id}-text-{number:03d}"
@@ -2543,13 +2589,19 @@ def analyze_slide(
         if line["confidence"] >= effective_threshold:
             foreground = foreground_color(normalized, target_box)
             solver_line = {**line, "color": foreground}
+            solver_inventory = font_inventory
+            font_override = tier_fonts.get(classify_text_tier(line,normalized.height)[0])
+            if font_override:
+                matching = [face for face in font_inventory["faces"] if font_override in (face.get("selectionFamily"),face.get("actualFamily"),face.get("family"))]
+                if not matching: fail("E_CORRECTION_FONT", f"font is not in the verified local inventory: {font_override}")
+                solver_inventory = {**font_inventory,"faces":matching,"candidateFamilies":sorted({face["selectionFamily"] for face in matching})}
             try:
                 style, render_box_data, font_evidence, tier_hint = solve_text_style(
                     normalized,
                     target_box.as_dict(),
                     line["text"],
                     solver_line,
-                    font_inventory,
+                    solver_inventory,
                     page_budget=font_page_budget,
                     object_id=object_id,
                     tier_requirements=tier_requirements,
@@ -2816,8 +2868,35 @@ def build_analysis(args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, 
     target_height = round(CANONICAL_WIDTH_PX / ratio)
     target_size = (CANONICAL_WIDTH_PX, target_height)
     slide_height_in = SLIDE_WIDTH_IN / ratio
+    corrections = None
+    if getattr(args, "corrections", None):
+        from corrections import load_corrections
+        try:
+            corrections = load_corrections(args.corrections)
+            source_digests = {sha256(source) for source, _ in loaded}
+            if any(item["sourceSha256"] not in source_digests for item in corrections["corrections"]):
+                fail("E_CORRECTION_SOURCE", "correction source hash does not match any input image")
+        except (ValueError, OSError) as error:
+            fail("E_CORRECTION",str(error))
+    provider = None
+    if getattr(args, "ocr_provider", "tesseract") != "tesseract":
+        if not args.model_manifest or args.langs == "auto":
+            fail("E_MODEL_MANIFEST", "RapidOCR requires --model-manifest and explicit --langs")
+        try:
+            from offline_providers import RapidOcrProvider
+            provider = RapidOcrProvider(args.model_manifest, args.langs.split("+"))
+        except (ValueError, ImportError, RuntimeError, OSError) as error:
+            fail("E_OCR_RUNTIME", str(error))
+    layout_provider = None
+    if getattr(args, "layout_model_manifest", None):
+        try:
+            from offline_providers import PPStructureProvider
+            layout_provider = PPStructureProvider(args.layout_model_manifest, args.langs.split("+"))
+        except (ValueError, ImportError, RuntimeError, OSError) as error:
+            fail("E_LAYOUT_RUNTIME", str(error))
+    prepared_pages = [prepare_recognition(image.resize(target_size, Image.Resampling.LANCZOS), args.langs, args.ocr_threshold, provider) for _, image in loaded]
     try:
-        font_inventory = discover_font_inventory()
+        font_inventory = discover_font_inventory(required_texts=[line["text"] for prepared in prepared_pages for line in prepared[5]] + [entry["text"] for entry in (corrections or {}).get("corrections", []) if entry.get("text")], preferred_families=[entry["fontFamily"] for entry in (corrections or {}).get("corrections", []) if entry.get("fontFamily")])
     except RuntimeError as error:
         fail("E_FONT_RUNTIME", str(error))
     if font_inventory.get("runtime", {}).get("fontTools", {}).get("status") != "available":
@@ -2842,7 +2921,11 @@ def build_analysis(args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, 
             args.ocr_threshold,
             target_size,
             runtime=None,
+            provider=provider,
+            corrections=corrections,
+            layout_provider=layout_provider,
             font_inventory=font_inventory,
+            prepared_recognition=prepared_pages[index-1],
         )
         if runtime is None:
             runtime = dict(slide_runtime)
@@ -2864,6 +2947,8 @@ def build_analysis(args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, 
                     for item in (runtime, slide_runtime)
                 ],
             }
+        if provider:
+            (root / "reports" / "ocr-provider.json").write_text(json.dumps({"version":"1.0.0", "provider":provider.name, "runtimeVersion":provider.runtime_version, "runtimeVersions":provider.runtime_versions, "resources":provider.resources, "confidenceCalibration":"provider-local-only", "textCorrectness":"not-independently-verified"}, ensure_ascii=False, indent=2), encoding="utf-8")
         slides.append(slide)
         ocr_slides.append(ocr)
         sources.extend(source_records)
@@ -2888,6 +2973,8 @@ def build_analysis(args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, 
     }
     for slide in slides:
         slide["fontInventoryRef"] = font_inventory_ref
+    from raster_coverage import raster_coverage
+    (root / "reports" / "raster-coverage.json").write_text(json.dumps(raster_coverage(slides,root,target_size),ensure_ascii=False,indent=2),encoding="utf-8")
     reconstruction_report = {
         "version": "1.0.0",
         "kind": "image-reconstruction-plan",
@@ -3011,6 +3098,10 @@ def parse_args(argv: Iterable[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--title", default="Image reconstruction")
     parser.add_argument("--langs", default="eng")
     parser.add_argument("--ocr-threshold", type=float, default=0.70)
+    parser.add_argument("--ocr-provider", choices=["tesseract", "rapidocr-onnxruntime"], default="tesseract")
+    parser.add_argument("--model-manifest", type=Path)
+    parser.add_argument("--layout-model-manifest", type=Path)
+    parser.add_argument("--corrections", type=Path)
     return parser.parse_args(argv)
 
 

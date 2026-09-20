@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
@@ -10,7 +11,7 @@ test("doctor imports and reports the versioned visual measurement stack", async 
   let executionError = null;
   try {
     ({ stdout } = await execFileAsync(process.execPath, ["scripts/image-to-pptx.mjs", "doctor"], {
-      cwd: new URL("..", import.meta.url).pathname,
+      cwd: fileURLToPath(new URL("..", import.meta.url)),
       maxBuffer: 2 * 1024 * 1024
     }));
   } catch (error) {
