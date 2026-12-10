@@ -51,6 +51,21 @@ test("Markdown scaffolding preserves source text and remains review-required", a
   await assert.rejects(() => validatePlan(draft), (error) => error.code === "E_HOST_REVIEW_REQUIRED");
 });
 
+test("A–M template drafts bind approved token roles and keep the source content", async () => {
+  const source = join(skillRoot, "examples", "minimal", "input.md");
+  const original = await scaffoldPlanFromSource(source);
+  for (const id of "ABCDEFGHIJKLM") {
+    const plan = await scaffoldPlanFromSource(source, id);
+    assert.deepEqual(plan.slides, original.slides);
+    assert.deepEqual(plan.sources, original.sources);
+    assert.equal(plan.designIntent.templateId, id);
+    assert.equal(compilePlanForRender(plan).design.policy.renderControls.templateId, id);
+    assert.equal(plan.review.design.status, "required");
+    await validatePlan(plan, { allowUnreviewed: true });
+  }
+  await assert.rejects(() => scaffoldPlanFromSource(source, "N"), { code: "E_USAGE" });
+});
+
 test("rejects more than three primary support points", async () => {
   const { plan } = await examplePlan("minimal");
   const invalid = structuredClone(plan);

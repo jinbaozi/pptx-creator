@@ -32,6 +32,32 @@ Flexbox, Grid, normal flow, and absolute positioning are accepted as browser
 layout mechanisms. They are not recreated as PowerPoint layout engines; their
 settled geometry is converted to fixed slide coordinates.
 
+## Native motion
+
+A single finite, forward CSS animation with two explicit keyframes can become
+a PowerPoint fade, a straight translation, or both. Set both opacity endpoints
+to 0 and 1 (in either order) for a fade. Translations may use pixels, percentages, or container-relative lengths such
+as `cqw`. Chromium resolves the keyframe against the measured element. For example:
+
+```css
+@keyframes reveal {
+  from { opacity: 0; transform: translateY(24px); }
+  to   { opacity: 1; transform: none; }
+}
+.headline { animation: reveal 600ms linear 200ms both; }
+```
+
+The export uses the measured slide size, duration, non-negative delay and
+native effect timing. CSS easing curves and fill modes can differ in presentation
+software. Author the visible resting layout in the base stylesheet. Static QA
+compares that layout. For slide changes, use `data-pptx-transition="fade"`,
+`"wipe"` or `"push"` on the receiving slide. State-triggered CSS transitions
+and JavaScript timelines require an explicit authoring decision.
+
+Detected unsupported animations are listed under `unsupportedAnimations` in
+`compatibility-report.json`. Slides remain editable. Uniform outlines and fills
+on cards with unequal or elliptical corners use native editable Bézier paths.
+
 ## Localized raster fallback
 
 The following effects may require a crop of only the affected region:

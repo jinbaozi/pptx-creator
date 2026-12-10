@@ -308,7 +308,7 @@ function relativeLuminance(color) {
   return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
 }
 
-function contrastRatio(first, second) {
+export function contrastRatio(first, second) {
   const [light, dark] = [relativeLuminance(first), relativeLuminance(second)].sort((left, right) => right - left);
   return (light + 0.05) / (dark + 0.05);
 }

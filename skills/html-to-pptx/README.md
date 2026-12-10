@@ -8,6 +8,8 @@
 - 需要 Node.js 20+、Python 3.10+、Playwright Chromium、LibreOffice 和 Poppler 的 `pdftoppm`。
 - HTML 应使用稳定的桌面布局和本地资源；脚本生成的 DOM、任意响应式重排和高级 CSS 合成效果不属于完整原生映射范围。
 
+单次、双关键帧的 CSS 淡入、淡出和平移可以导出为原生 PowerPoint 对象动画，保留时长和非负延迟。可在目标页设置 `data-pptx-transition="fade|wipe|push"`（取其一）指定切换效果。未支持的关键帧动效记录在 `compatibility-report.json` 的 `unsupportedAnimations` 中。静态回渲染评估版式，实际播放效果仍需在目标 Office 软件中核对。
+
 完整输入、输出和 CSS 支持范围见 [SKILL.md](SKILL.md)、[输入输出契约](references/input-output-contract.md) 与 [CSS 兼容性说明](references/css-pptx-compatibility.md)。
 
 ## 快速开始

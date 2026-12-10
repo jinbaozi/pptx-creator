@@ -39,6 +39,56 @@ Choose the visual container that best exposes the message:
 
 Do not add decorative icons, gradients, shadows, or diagrams that do not strengthen the conclusion. Do not invent chart values. A visual recommendation may remain Host-authored when deterministic rendering cannot express it safely.
 
+### Applying a presentation reference
+
+Inspect a title slide, a comparison and a dense evidence slide from the supplied
+HTML or PowerPoint template. Record the master’s title/body families (including East
+Asian fonts), left and right guides, heading-to-body scale, and the use of the
+theme accent. Match those observations to the existing theme tokens and approved
+variants. Compare at the actual 16:9 canvas size before locking the plan.
+
+For a comparison, align the two column headings on one baseline and reserve a
+single accent rule for the emphasized side. For a metric sequence, align the
+numerals and labels across columns. For an image-led argument, give the image
+the largest area and keep its source and caption adjacent. Review the slide
+at thumbnail size to check which element the reader sees first, then at full
+size to check line breaks and contrast. These checks adapt the hierarchy and
+restraint guidance from [Taste Skill](https://github.com/Leonxlnx/taste-skill)
+and [Impeccable](https://github.com/pbakaus/impeccable).
+
+The 30-deck reference collection offers 120 example slides. Use these four
+directions when selecting a theme:
+
+| Reference direction | Theme | Layout decision |
+|---|---|---|
+| 05 Consulting / 22 Dense consulting | restrained-business | Put the conclusion above a rule. Align its supporting evidence below. |
+| 03 Grid / 12 Swiss | swiss-data | Align large figures and compare values along one baseline with square edges. |
+| 11 Magazine / 23 Data journalism | editorial-magazine | Pair a display headline with small folio metadata and a ruled source area. |
+| 24 Dark product | dark-technical | Separate the panel from the canvas by luminance. Keep one accent on the comparison. |
+
+### A–M PowerPoint references
+
+Use `node scripts/scaffold-plan.mjs notes.md draft-plan.json --template G` to
+apply a reference at draft creation. The plan stores the template letter,
+base theme, explicit token overrides and source style name before locking the
+design. Inspect the draft with the usual plan and browser checks. The supplied
+13-slide decks inform the typography, palette and selected layout details.
+The input text determines the slide content and pagination.
+
+| Choice | Direction | Choice | Direction |
+|---|---|---|---|
+| A | Swiss Ledger | H | Emerald Deco |
+| B | Midnight Editorial | I | Neo-Brutalist Pop |
+| C | Marigold Color Field | J | Ink and Vermilion |
+| D | Government Briefing | K | Blueprint Paper |
+| E | Academic Presentation | L | Graphite Rail |
+| F | Terracotta Atelier | M | Docs Indigo |
+| G | Terminal Grid | | |
+
+The source theme's major and minor Latin typefaces lead each font stack;
+local CJK and generic fallbacks follow. On light pages with a bright yellow
+or orange accent, labels use a darker theme color for contrast.
+
 ## Responsibility boundary
 
 The Host selects the visual proposition, reference signals, theme, imagery strategy, and permitted techniques based on the actual brief and evidence. The renderer does not infer a brand, source, chart value, or design rationale; it only realizes the locked plan with supported layouts and bounded repairs.

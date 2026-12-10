@@ -347,6 +347,15 @@ describe("public argument and safety contracts", () => {
     expect(unmarked.slides[0].elements.some((element) => element.type === "group")).toBe(false);
   });
 
+  it("keeps list markers beside their text and detects collisions within the same column", () => {
+    const cell = (id, x, y, w) => ({ id, type: "text", text: "A", x, y, w, h: 0.5, listParentId: "list", style: { fontSize: 12 } });
+    const elements = [cell("marker", 1, 2, 0.4), cell("body", 1.6, 2, 3), cell("next-marker", 1, 2.35, 0.4), cell("next-body", 1.6, 2.8, 3)];
+    const manifest = { deck: { size: { width: 13.33, height: 7.5 } }, slides: [{ id: "slide", elements }] };
+    const collisions = preflightLayout(manifest, { mode: "replica", inputType: "html" }).checks
+      .filter(check => check.type === "list-item-collision");
+    expect(collisions.map(check => [check.target, check.relatedTarget])).toEqual([["marker", "next-marker"]]);
+  });
+
   it("rejects invalid, overlapping, and nested group declarations deterministically", () => {
     expect(() => validateGroupManifest({ slides: [{ id: "slide-001", elements: [{ type: "group", id: "outer", x: 0, y: 0, w: 1, h: 1, children: ["inner"] }, { type: "group", id: "inner", x: 0, y: 0, w: 1, h: 1, children: ["shape"] }, { type: "shape", id: "shape", x: 0, y: 0, w: 1, h: 1 }] }] })).toThrow(/nested/);
     expect(() => validateGroupManifest({ slides: [{ id: "slide-001", elements: [{ type: "group", id: "missing", x: 0, y: 0, w: 1, h: 1, children: ["unknown"] }] }] })).toThrow(/missing child/);

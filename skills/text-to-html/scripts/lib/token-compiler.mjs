@@ -1,3 +1,5 @@
+import { contrastRatio } from "./themes.mjs";
+
 /**
  * Compiles validated theme tokens into the small, fixed CSS variable surface
  * used by the deck shell. Theme loading performs token safety validation.
@@ -11,6 +13,7 @@ export function compileTokenCss(tokens) {
   --color-text: ${tokens.colors.text};
   --color-muted: ${tokens.colors.muted};
   --color-primary: ${tokens.colors.primary};
+  --color-on-primary: ${contrastRatio(tokens.colors.primary, "#FFFFFF") >= 4.5 ? "#FFFFFF" : "#000000"};
   --color-primary-soft: ${tokens.colors.primarySoft};
   --color-accent: ${tokens.colors.accent};
   --color-positive: ${tokens.colors.positive};

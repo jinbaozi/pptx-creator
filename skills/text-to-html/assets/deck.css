@@ -348,7 +348,7 @@ blockquote {
   height: 38px;
   place-items: center;
   border-radius: 50%;
-  color: #ffffff;
+  color: var(--color-on-primary, #ffffff);
   background: var(--color-primary);
   font-size: 17px;
   font-weight: 800;
@@ -386,7 +386,8 @@ blockquote {
   font-family: var(--font-display);
   font-size: calc(var(--display-size) * 0.93);
   font-weight: 800;
-  letter-spacing: -0.04em;
+  font-variant-numeric: lining-nums tabular-nums;
+  letter-spacing: -0.035em;
   line-height: 1.1;
   white-space: nowrap;
 }
@@ -436,7 +437,7 @@ blockquote {
   height: 42px;
   place-items: center;
   border-radius: 12px;
-  color: #ffffff;
+  color: var(--color-on-primary, #ffffff);
   background: var(--color-primary);
   font-weight: 800;
 }
@@ -490,7 +491,7 @@ blockquote {
   place-items: center;
   border: 7px solid var(--color-primary-soft);
   border-radius: 50%;
-  color: #ffffff;
+  color: var(--color-on-primary, #ffffff);
   background: var(--color-primary);
 }
 
@@ -716,6 +717,82 @@ blockquote {
   gap: var(--space-small);
 }
 
+/* Theme-specific composition uses the approved deck colors and type scale. */
+[data-theme="restrained-business"] .slide-shell > header {
+  padding-bottom: var(--space-small);
+  border-bottom: 2px solid var(--color-primary);
+}
+
+[data-theme="swiss-data"] .metric-card,
+[data-theme="swiss-data"] .comparison-card {
+  padding-inline: var(--space-small);
+  border: 0;
+  border-top: 2px solid var(--color-text);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+[data-theme="swiss-data"] .comparison-card.is-highlight {
+  border-top-color: var(--color-primary);
+}
+
+[data-theme="editorial-magazine"] .folio,
+[data-theme="editorial-magazine"] .eyebrow {
+  font-family: ui-monospace, "Liberation Mono", monospace;
+  letter-spacing: 0.06em;
+}
+
+[data-theme="editorial-magazine"] .slide-footer {
+  padding-top: 6px;
+  border-top: 1px solid var(--color-border);
+}
+
+[data-theme="dark-technical"] .card {
+  background: var(--color-surface);
+  box-shadow: none;
+}
+
+[data-theme="dark-technical"] .comparison-card.is-highlight {
+  border-color: var(--color-primary);
+}
+
+[data-template] .closing-slide {
+  background: var(--color-bg);
+  color: var(--color-text);
+}
+[data-template] .closing-slide :is(.eyebrow, .slide-kicker, .slide-footer) { color: var(--color-muted); }
+[data-template="A"] .bullet-item,
+[data-template="E"] .bullet-item,
+[data-template="J"] .bullet-item {
+  padding-inline: 0;
+  border: 0;
+  border-top: 1px solid var(--color-border);
+  border-radius: 0;
+  background: transparent;
+}
+[data-template="A"] .bullet-number,
+[data-template="E"] .bullet-number,
+[data-template="J"] .bullet-number {
+  color: var(--color-primary);
+  background: transparent;
+  border-radius: 0;
+}
+[data-template="C"] .cover-slide { background: var(--color-accent); }
+[data-template="C"] .cover-slide :is(.slide-kicker, .slide-footer) { color: var(--color-text); }
+.template-edge { background: var(--color-accent); }
+.edge-top { top: 0; left: 0; right: 0; height: 4px; }
+.edge-left { top: 0; bottom: 0; left: 0; width: 4px; }
+[data-template="D"] .edge-top { height: 8px; background: var(--color-primary); }
+[data-template="G"] :is(.metric-value, .folio),
+[data-template="K"] .folio,
+[data-template="M"] .folio { font-family: Consolas, "Liberation Mono", monospace; }
+[data-template="H"] .template-edge { margin: 8px; background: var(--color-primary); }
+[data-template="I"] :is(.bullet-item, .card) { border: 2px solid var(--color-text); }
+[data-template="K"] .card { border: 1px solid var(--color-muted); }
+[data-template="L"] .edge-left { width: 20px; background: var(--color-text); }
+[data-template="M"] .comparison-card { border-top: 4px solid var(--color-primary); }
+
 .variant-summary-offset .bullet-item:nth-child(even) {
   transform: translateX(calc(var(--space-small) * 2));
 }
@@ -723,8 +800,16 @@ blockquote {
 .variant-summary-flat .bullet-item,
 .variant-split-flat .card,
 .variant-flat-compare .card {
-  border-color: transparent;
+  padding-inline: 0;
+  border: 0;
+  border-top: 1px solid var(--color-border);
+  border-radius: 0;
+  background: transparent;
   box-shadow: none;
+}
+
+.variant-flat-compare .comparison-card.is-highlight {
+  border-top: 3px solid var(--color-primary);
 }
 
 .variant-focus-right .comparison-card.is-highlight {
@@ -741,7 +826,18 @@ blockquote {
 }
 
 .variant-metrics-rail .metrics-grid {
-  grid-template-columns: minmax(0, 1.35fr) repeat(2, minmax(0, 0.825fr));
+  grid-template-columns: unset;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+}
+
+.variant-metrics-rail .metric-card {
+  justify-content: flex-start;
+  border: 0;
+  border-top: 3px solid var(--color-primary);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
 }
 
 .variant-metrics-emphasis .metric-card:first-child {

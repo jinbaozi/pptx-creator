@@ -6,12 +6,12 @@ import { scaffoldPlanFromSource, validatePlan } from "./lib/plan.mjs";
 import { writeJson } from "./lib/utils.mjs";
 
 export async function main(argv = process.argv.slice(2)) {
-  if (argv.length !== 2) {
-    const error = new Error("usage: scaffold-plan.mjs <source.md|source.txt> <draft-plan.json>");
+  if (argv.length !== 2 && !(argv.length === 4 && argv[2] === "--template")) {
+    const error = new Error("usage: scaffold-plan.mjs <source.md|source.txt> <draft-plan.json> [--template A-M]");
     error.code = "E_USAGE";
     throw error;
   }
-  const plan = await scaffoldPlanFromSource(argv[0]);
+  const plan = await scaffoldPlanFromSource(argv[0], argv[3]?.toUpperCase());
   await validatePlan(plan, { allowUnreviewed: true });
   await writeJson(resolve(argv[1]), plan);
   process.stdout.write(`${JSON.stringify({

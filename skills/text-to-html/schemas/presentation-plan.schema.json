@@ -152,6 +152,7 @@
         "counterProposition": { "$ref": "#/$defs/shortText" },
         "mood": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/shortText" } },
         "referenceSignals": { "type": "array", "items": { "$ref": "#/$defs/shortText" } },
+        "templateId": { "type": "string", "pattern": "^[A-M]$" },
         "themeId": { "$ref": "#/$defs/id" },
         "compositionDiversity": { "enum": ["low", "medium", "high"] },
         "renderControls": {"type":"object","additionalProperties":false,"properties":{"shadows":{"type":"boolean"},"decoration":{"type":"boolean"},"imagePriority":{"type":"boolean"}}},

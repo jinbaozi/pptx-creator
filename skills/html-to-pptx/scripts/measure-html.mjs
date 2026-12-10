@@ -1456,6 +1456,67 @@ export async function measureHtmlFile(inputPath, options = {}) {
         };
       }
 
+      function readMotion(slide) {
+        // Restore the author's stylesheet synchronously while inspecting keyframes.
+        // The same stabilization sheet is active again before any geometry is read.
+        const sheet = document.querySelector("style[data-pptx-stabilize]").sheet;
+        const byNode = new Map();
+        const warnings = [];
+        sheet.disabled = true;
+        try {
+          for (const animation of slide.getAnimations({ subtree: true })) {
+            const effect = animation.effect;
+            const target = effect?.target;
+            if (!target || !effect.getKeyframes) continue;
+            const name = animation.animationName ?? "transition";
+            const frames = effect.getKeyframes();
+            const timing = effect.getTiming();
+            const properties = new Set(frames.flatMap(frame => Object.keys(frame))
+              .filter(key => !["offset", "computedOffset", "easing", "composite"].includes(key)));
+            const motion = { duration: Math.round(timing.duration), delay: Math.round(timing.delay) };
+            const simple = frames.length === 2 && frames[0].computedOffset === 0 && frames[1].computedOffset === 1
+              && timing.direction === "normal" && timing.iterations === 1 && motion.duration > 0 && motion.delay >= 0
+              && animation.playState !== "paused" && !effect.pseudoElement && !byNode.has(target)
+              && [...properties].every(key => ["opacity", "transform"].includes(key));
+            if (simple && properties.has("opacity")) {
+              const [a, b] = frames.map(frame => frame.opacity);
+              if (a === "0" && b === "1") motion.effect = "fade-in";
+              if (a === "1" && b === "0") motion.effect = "fade-out";
+            }
+            if (simple && properties.has("transform")) {
+              try {
+                const matrices = frames.map(frame => {
+                  if (frame.transform === "none") return new DOMMatrixReadOnly();
+                  // Resolve percentages and container units on the real element.
+                  // The probe is cancelled synchronously before static measurement.
+                  const probe = target.animate({ transform: [frame.transform, frame.transform] }, 1);
+                  try {
+                    probe.pause();
+                    probe.currentTime = 0;
+                    return new DOMMatrixReadOnly(getComputedStyle(target).transform);
+                  } finally {
+                    probe.cancel();
+                  }
+                });
+                if (matrices.every(m => m.is2D && m.a === 1 && m.b === 0 && m.c === 0 && m.d === 1)) {
+                  motion.path = matrices.flatMap(m => [m.e / slide.offsetWidth, m.f / slide.offsetHeight]);
+                }
+              } catch { /* Unresolvable transforms retain the static source geometry. */ }
+            }
+            if (simple && (motion.effect || motion.path) && (!properties.has("opacity") || motion.effect)
+                && (!properties.has("transform") || motion.path)) {
+              byNode.set(target, motion);
+            } else {
+              byNode.set(target, null);
+              warnings.push({ target: target.getAttribute("data-pptx-id") || target.id || target.tagName, animation: name });
+            }
+          }
+        } finally {
+          sheet.disabled = false;
+        }
+        return { byNode, warnings };
+      }
+
       const slides = [...document.querySelectorAll(".pptx-slide, [data-slide]")];
       const allSourceSlides = slides.length > 0
         ? slides
@@ -1470,6 +1531,15 @@ export async function measureHtmlFile(inputPath, options = {}) {
 
       sourceSlides.forEach((slide) => {
         const slideIndex = allSourceSlides.indexOf(slide);
+        const { byNode, warnings } = readMotion(slide);
+        function motionFor(node) {
+          if (!byNode.size) return null;
+          for (let owner = node; owner; owner = owner.parentElement) {
+            if (byNode.has(owner)) return byNode.get(owner);
+            if (owner === slide) break;
+          }
+          return null;
+        }
         const slideRect = slide.getBoundingClientRect();
         const slideStyle = window.getComputedStyle(slide);
         const slideId = slide.getAttribute("data-slide-id") || slide.id || `slide-${String(slideIndex + 1).padStart(3, "0")}`;
@@ -1484,7 +1554,7 @@ export async function measureHtmlFile(inputPath, options = {}) {
             stackingContext: Boolean(slideMeta.stackingContext),
             stackingContextPath: slideMeta.stackingContextPath ?? []
           } : {}),
-          replica: replicaEffects(slideStyle, null, slide, { slideRoot: true })
+          replica: { ...replicaEffects(slideStyle, null, slide, { slideRoot: true }), motionWarnings: warnings }
         });
         const nodes = [...slide.querySelectorAll(measureSelector)];
         nodes.forEach((node, nodeIndex) => {
@@ -1504,6 +1574,7 @@ export async function measureHtmlFile(inputPath, options = {}) {
           sourceIds.set(node, id);
           const tagName = node.tagName.toLowerCase();
           const nodeMeta = domSnapshotMetadata(node) ?? slideMeta;
+          const motion = motionFor(node);
           const pseudoBeforeMeasurement = replicaMode
             ? materializePseudoMeasurement(node, "before", id, slideId, slideIndex, slideRect, nodeMeta)
             : null;
@@ -1537,6 +1608,7 @@ export async function measureHtmlFile(inputPath, options = {}) {
                   text: fragment.text,
                   src: null,
                   semantics: {
+                    ...(motion ? { motion } : {}),
                     semanticParentId: node.getAttribute("data-semantic-parent-id") || generatedSemanticParentId(node)
                   },
                   ...(nodeMeta ? {
@@ -1609,7 +1681,8 @@ export async function measureHtmlFile(inputPath, options = {}) {
 	            href: anchor?.getAttribute("href") ?? null,
 	            hyperlinkTooltip: anchor?.getAttribute("title") || anchor?.getAttribute("data-tooltip") || null,
 	              semantics: {
-		              role: node.getAttribute("data-layout-role") || (tagName === "h1" ? "title" : null),
+		              ...(motion ? { motion } : {}),
+                  role: node.getAttribute("data-layout-role") || (tagName === "h1" ? "title" : null),
 		              maxLines: (() => {
 		                const raw = node.getAttribute("data-max-lines");
 		                if (raw === null && tagName === "h1") return 1;

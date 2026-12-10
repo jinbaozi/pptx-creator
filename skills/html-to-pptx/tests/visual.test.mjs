@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
+import JSZip from "jszip";
 import { runConversion } from "../scripts/convert.mjs";
 
 const visualIt = process.env.PLAYWRIGHT_RUN === "1" ? it : it.skip;
@@ -169,6 +170,40 @@ describe("HTML -> editable PPTX visual proof", () => {
     const compatibility = JSON.parse(await readFile(join(output, "compatibility-report.json"), "utf8"));
     expect(measurements.runtime).toEqual(qa.runtimeEvidence.browser);
     expect(compatibility.officeRendering.runtimeEvidence).toEqual(qa.runtimeEvidence);
+  });
+
+  visualIt("exports measured CSS motion, native card contours and slide transitions", async () => {
+    const root = await mkdtemp(join(tmpdir(), "pptx-motion-"));
+    try {
+      const input = join(root, "animated.html");
+      const output = join(root, "output");
+      const source = await readFile(resolve("examples/minimal/index.html"), "utf8");
+      const css = `
+        .pptx-deck { width: 1280px; container-type: inline-size }
+        @keyframes enter { from { opacity: 0; transform: translateY(1.875cqw) } to { opacity: 1; transform: none } }
+        @keyframes pulse { from { color: red } to { color: blue } }
+        h1 { animation: enter 600ms linear 200ms both }
+        .card { border-radius: 32px 4px 24px 10px }
+        .source { animation: pulse 2s infinite }`;
+      await writeFile(input, source.replace("</style>", css + "</style>")
+        .replace('class="pptx-slide"', 'class="pptx-slide" data-pptx-transition="fade"'));
+      await runConversion(input, output, { maxRepairAttempts: 0 });
+      const zip = await JSZip.loadAsync(await readFile(join(output, "final.pptx")));
+      const xml = await zip.file("ppt/slides/slide1.xml").async("string");
+      const titleTag = xml.match(/<p:cNvPr\b[^>]*name="title-001"[^>]*>/)[0];
+      const titleId = titleTag.match(/\bid="(\d+)"/)[1];
+      expect(xml).toMatch(/<p:transition>\s*<p:fade\s*\//);
+      expect(xml).toMatch(/<p:animEffect[^>]*transition="in"/);
+      expect(xml).toContain('path="M 0 0.03333333333333333 L 0 0 E"');
+      expect(xml).toContain('delay="200"');
+      expect(xml).toContain('dur="600"');
+      expect(xml).toContain(`spid="${titleId}"`);
+      expect(xml).toContain("<a:cubicBezTo>");
+      const report = JSON.parse(await readFile(join(output, "compatibility-report.json")));
+      expect(report.unsupportedAnimations).toEqual([{ slideId: "slide-001", target: "source-001", animation: "pulse" }]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   visualIt("strict replica automatically checks unmarked title regions and blocks a localized mismatch", async () => {

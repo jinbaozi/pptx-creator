@@ -2253,6 +2253,8 @@ export async function runConversion(inputPath, outputPath, options = {}) {
       nestedTextSuppressions,
       runtimeEvidence
     );
+    compatibility.unsupportedAnimations = measurements.slides.flatMap(slide =>
+      (slide.replica?.motionWarnings ?? []).map(warning => ({ slideId: slide.slideId, ...warning })));
     await writeFile(
       join(outputDir, "compatibility-report.json"),
       `${JSON.stringify(compatibility, null, 2)}\n`,

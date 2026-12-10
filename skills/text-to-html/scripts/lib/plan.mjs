@@ -687,7 +687,7 @@ function draftReview(plan) {
   return Object.fromEntries(REVIEW_STAGES.map((stage) => [stage, { status: "required", artifactHashes }]));
 }
 
-export async function scaffoldPlanFromSource(inputPath) {
+export async function scaffoldPlanFromSource(inputPath, templateId) {
   const resolved = resolve(inputPath);
   const source = await readFile(resolved, "utf8");
   const { title, sections } = parseMarkdown(source);
@@ -819,6 +819,12 @@ export async function scaffoldPlanFromSource(inputPath) {
     slides,
     review: {}
   };
+  if (templateId !== undefined) {
+    const styles = JSON.parse(await readFile(new URL("../../assets/template-styles.json", import.meta.url), "utf8"));
+    if (!Object.hasOwn(styles, templateId)) fail("E_USAGE", "--template must be a letter from A to M");
+    const { name, themeId, tokenOverrides } = styles[templateId];
+    Object.assign(plan.designIntent, { templateId, themeId, tokenOverrides, referenceSignals: [name] });
+  }
   plan.designIntent.lock = buildDesignLock(plan);
   plan.review = draftReview(plan);
   return plan;

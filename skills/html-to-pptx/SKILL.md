@@ -61,7 +61,7 @@ Prefer a deterministic document with:
 - optional native chart data in `data-pptx-chart`.
 
 The browser pass strips author scripts and inline event handlers, disables
-network access, disables animation and transition effects, waits for fonts and
+network access, reads supported CSS keyframes before freezing motion for layout, waits for fonts and
 images, and requires stable geometry. Do not rely on JavaScript to construct the
 final slide DOM.
 

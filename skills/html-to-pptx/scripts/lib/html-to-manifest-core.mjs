@@ -1579,12 +1579,6 @@ function replicaUnsupportedEffect(measurement, style) {
   };
 }
 
-function replicaBorderDashType(style) {
-  if (style.borderStyle === "dashed") return "dash";
-  if (style.borderStyle === "dotted") return "sysDot";
-  return null;
-}
-
 function replicaShapeKind(measurement) {
   const style = cssStyle(measurement);
   const box = measuredBox(measurement);
@@ -1632,6 +1626,31 @@ function hasUniformReplicaCornerRadius(cornerRadii) {
     Math.abs(corner.rx - cornerRadii[0].rx) <= 0.5
     && Math.abs(corner.ry - cornerRadii[0].ry) <= 0.5
   );
+}
+
+// Cubic quarter-ellipses in the normalized coordinate system used by the
+// native SVG path writer. CSS scales overlapping radii by one common factor.
+function roundedCardPath(radii, width, height) {
+  const corners = radii.map(({ rx, ry }) => rx && ry ? [rx / width, ry / height] : [0, 0]);
+  const [tl, tr, br, bl] = corners;
+  const scale = Math.max(1, tl[0] + tr[0], bl[0] + br[0], tl[1] + bl[1], tr[1] + br[1]);
+  const k = 4 * (Math.SQRT2 - 1) / 3;
+  const path = [];
+  function command(kind, ...pairs) {
+    path.push({ kind, points: pairs.map(([x, y]) => ({ x, y })) });
+  }
+  command("move", [tl[0] / scale, 0]);
+  for (const [corner, x, y, incoming, outgoing] of [
+    [tr, 1, 0, [-1, 0], [0, 1]], [br, 1, 1, [0, -1], [-1, 0]],
+    [bl, 0, 1, [1, 0], [0, -1]], [tl, 0, 0, [0, 1], [1, 0]]
+  ]) {
+    const point = (direction, fraction) => [x + direction[0] * corner[0] * fraction / scale,
+      y + direction[1] * corner[1] * fraction / scale];
+    command("line", point(incoming, 1));
+    if (corner[0] && corner[1]) command("cubic", point(incoming, 1 - k), point(outgoing, 1 - k), point(outgoing, 1));
+  }
+  command("close");
+  return path;
 }
 
 function shapeFidelityFor(measurement, style, shape) {
@@ -1775,10 +1794,10 @@ function filledBoxBorderLineElements(id, measurement) {
 
 function replicaShapeElement(id, measurement) {
   const style = cssStyle(measurement);
-  const dashType = replicaBorderDashType(style);
+  const dashType = cssBorderDashType(style.borderStyle);
   const shape = replicaShapeKind(measurement);
   const shapeFidelity = shapeFidelityFor(measurement, style, shape);
-  const cornerRadii = replicaCornerRadii(style);
+  const cornerRadii = shapeFidelity.cornerRadii ?? replicaCornerRadii(style);
   const borderSides = visibleBorderSides(style);
   const element = {
     type: "shape",
@@ -1796,6 +1815,13 @@ function replicaShapeElement(id, measurement) {
       transparency: style.backgroundColor ? (cssCombinedTransparency(style, "backgroundTransparency") ?? 0) : 100
     }
   };
+  const customCorners = ["asymmetric-corner-radii", "elliptical-corner-radii"].includes(shapeFidelity.reason);
+  if (customCorners && !measurement.shapeOverride && !hasAsymmetricBorderSides(style, borderSides)
+      && measurement.px?.w > 0 && measurement.px?.h > 0) {
+    element.shape = "rect";
+    element.customGeometry = roundedCardPath(cornerRadii, measurement.px.w, measurement.px.h);
+    element.shapeFidelity = { status: "native", shape: "customGeometry", cornerRadii };
+  }
   if (["roundRect", "pill"].includes(element.shape)) {
     element.style.borderRadius = cornerRadii[0].rx;
     element.style.borderRadiusX = cornerRadii[0].rx;
@@ -3242,20 +3268,19 @@ function convertMeasuredSlide(slideNode, lookup, slideId, options = {}) {
   };
 }
 
-function findNodeByMeasurementId(slideNode, id) {
-  if (!id) return null;
-  const escaped = String(id).replace(/"/g, '\\"');
-  return (
-    slideNode.querySelector(`[data-pptx-id="${escaped}"]`) ??
-    slideNode.querySelector(`[data-id="${escaped}"]`) ??
-    slideNode.querySelector(`[id="${escaped}"]`)
-  );
-}
-
 function convertReplicaSlide(slideNode, measurements, slideIndex, slideId) {
   const layers = [];
   const slideMeasurements = measurementElementsForSlide(measurements, slideIndex);
   const slideMeasurement = measurementSlideForSlide(measurements, slideIndex);
+  // Preserve selector precedence and first-in-document-order duplicate resolution.
+  const nodesById = new Map();
+  const identified = slideNode.querySelectorAll("[data-pptx-id], [data-id], [id]");
+  for (const attribute of ["data-pptx-id", "data-id", "id"]) {
+    for (const node of identified) {
+      const key = node.getAttribute(attribute);
+      if (key && !nodesById.has(key)) nodesById.set(key, node);
+    }
+  }
   const slideStyle = cssStyle(slideMeasurement);
   const unsupportedEffects = [];
   const coveredMeasurementIds = new Set();
@@ -3329,7 +3354,7 @@ function convertReplicaSlide(slideNode, measurements, slideIndex, slideId) {
             : {})
         };
       }
-      const sourceNode = findNodeByMeasurementId(slideNode, measurement.id);
+      const sourceNode = nodesById.get(measurement.id);
       return sourceNode ? applyNodeLayoutSemantics(measuredElement, sourceNode) : measuredElement;
     });
     layers.push({
@@ -3374,7 +3399,7 @@ function convertReplicaSlide(slideNode, measurements, slideIndex, slideId) {
       continue;
     }
     const style = cssStyle(measurement);
-    const sourceNode = findNodeByMeasurementId(slideNode, measurement.id);
+    const sourceNode = nodesById.get(measurement.id);
     const svgInfo = kind === "shape" && String(measurement.tagName ?? "").toLowerCase() === "svg"
       ? svgClassification(sourceNode, measurement)
       : null;
@@ -3411,9 +3436,8 @@ function convertReplicaSlide(slideNode, measurements, slideIndex, slideId) {
       addLayer(measurement, measurementIndex, replicaPaintLayerElements(measurement.id, measurement));
       coveredMeasurementIds.add(measurement.id);
     } else if (kind === "card") {
-      const cardNode = findNodeByMeasurementId(slideNode, measurement.id);
-      if (cardNode) {
-        const inner = cardInnerElements(cardNode, box, measurement.id).map((element) => {
+      if (sourceNode) {
+        const inner = cardInnerElements(sourceNode, box, measurement.id).map((element) => {
           if (element.id === measurement.id && element.type === "shape") {
             return replicaPaintLayerElements(measurement.id, measurement);
           }
@@ -3429,10 +3453,9 @@ function convertReplicaSlide(slideNode, measurements, slideIndex, slideId) {
       if (hasReplicaPaint(style)) {
         layerElements.push(...replicaPaintLayerElements(`${measurement.id}-box`, measurement));
       }
-      const textNode = findNodeByMeasurementId(slideNode, measurement.id);
       layerElements.push(replicaTextElement(
         measurement.id,
-        measurementWithSourceText(measurement, textNode),
+        measurementWithSourceText(measurement, sourceNode),
         { designMode: "replica" }
       ));
       addLayer(measurement, measurementIndex, layerElements);
@@ -3456,9 +3479,8 @@ function convertReplicaSlide(slideNode, measurements, slideIndex, slideId) {
         });
       }
     } else if (kind === "table") {
-      const tableNode = findNodeByMeasurementId(slideNode, measurement.id);
-      if (tableNode) {
-        addLayer(measurement, measurementIndex, tableElement(measurement.id, tableNode, box, style, measurement));
+      if (sourceNode) {
+        addLayer(measurement, measurementIndex, tableElement(measurement.id, sourceNode, box, style, measurement));
         coveredMeasurementIds.add(measurement.id);
       } else {
         droppedElements.push({
@@ -3468,8 +3490,7 @@ function convertReplicaSlide(slideNode, measurements, slideIndex, slideId) {
         });
       }
     } else if (kind === "line") {
-      const lineNode = findNodeByMeasurementId(slideNode, measurement.id);
-      const line = applyReplicaRotation(lineElement(measurement.id, box, true, lineNode), style, measurement);
+      const line = applyReplicaRotation(lineElement(measurement.id, box, true, sourceNode), style, measurement);
       line.style = {
         ...line.style,
         color: line.style?.color ?? style.borderColor ?? style.backgroundColor ?? style.color ?? "{colors.border}",
@@ -3508,12 +3529,9 @@ function convertReplicaSlide(slideNode, measurements, slideIndex, slideId) {
   // a local sequence: owner background, ::before, owner descendants,
   // ::after. Reconcile only generated pseudo layers so unrelated stacking
   // contexts retain the browser order and the owner stays editable.
-  const measurementNodes = new Map(slideMeasurements
-    .map((measurement) => [measurement.id, findNodeByMeasurementId(slideNode, measurement.id)])
-    .filter(([, node]) => node));
   const isDescendantOf = (candidateId, ownerId) => {
-    const candidate = measurementNodes.get(candidateId);
-    const owner = measurementNodes.get(ownerId);
+    const candidate = nodesById.get(candidateId);
+    const owner = nodesById.get(ownerId);
     if (!candidate || !owner) return false;
     let cursor = candidate.parentNode;
     while (cursor && cursor !== slideNode) {
@@ -4076,6 +4094,12 @@ function convertSlide(slideNode, slideIndex, options = {}) {
     result = convertHybridSlide(slideNode, lookup, slideId);
   }
 
+  const transition = slideNode.getAttribute("data-pptx-transition");
+  if (["fade", "wipe", "push"].includes(transition)) result.transition = transition;
+  for (const element of result.elements) {
+    const motion = lookup?.get(element.id)?.semantics?.motion ?? lookup?.get(element.semanticParentId)?.semantics?.motion;
+    if (motion) element.motion = motion;
+  }
   result.elements = applyExplicitGroups(slideNode, result.elements, lookup, slideId, {
     allowPendingNativeCharts: true
   });

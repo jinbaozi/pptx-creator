@@ -10,6 +10,14 @@
 
 完整字段和责任边界见 [SKILL.md](SKILL.md) 与 [Plan 2.0 契约](references/plan-contract.md)。
 
+创建草稿时可用 `--template A` 到 `--template M` 选择参考样式。例如，以下命令采用 G 的深色终端风格生成可编辑计划。
+
+```bash
+node scripts/scaffold-plan.mjs notes.md draft-plan.json --template G
+```
+
+草稿中包含主题色、标题与正文字体、卡片样式和模板编号。13 种样式的对照表见[视觉设计说明](references/visual-design.md)。
+
 ## 快速开始
 
 在本 Skill 目录执行：
