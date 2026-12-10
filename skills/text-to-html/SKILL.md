@@ -22,6 +22,8 @@ Plan 2.0 is the only accepted plan contract. A Plan 1.x input is rejected with `
 
 The command writes an offline 1280×720 deck, local CSS/JS/assets, notes, source traceability, immutable plan/report evidence, QA evidence, and an optional `pptx-creator.presentation-package` core record at version `1.0.0`. That record may include the optional `pptx-creator.text-to-html/v2` extension; it does not change the core protocol version or make another Skill a runtime dependency.
 
+Pass `--template A` through `--template M` when scaffolding a draft with a selected PowerPoint reference. The available directions are listed in [visual-design.md](references/visual-design.md).
+
 Use `scripts/scaffold-plan.mjs` only to preserve structure from Markdown or plain text. It creates a Plan 2.0 draft with all review approvals still required. Use `node scripts/run-pipeline.mjs draft-plan.json preview --mode draft` only for a pending local preview; it never runs final QA or emits an accepted manifest. The Host must complete and approve the brief, narrative, design intent, rights, and slide semantics before quality or balanced mode can publish a package.
 
 Use `scripts/localize-assets.mjs` to materialize selected assets. Remote acquisition requires an explicit `--allow-host` list; `prefer` may use only a plan-declared local fallback, while `require` blocks if the selected resource cannot be fetched safely. Use `scripts/plan-check.mjs`, `scripts/review-deck.mjs`, and `scripts/host-final-review.mjs` to inspect diagnostics and verify evidence; none of them invents or writes a Host approval. Pass a Host file explicitly with `node scripts/host-final-review.mjs output visual-review.json` when visual warnings remain.

@@ -37,6 +37,7 @@ export function compileDesignPolicy(designIntent = {}) {
     version: "1.0.0",
     renderControls: {
       themeId: designIntent.themeId,
+      ...(designIntent.templateId ? { templateId: designIntent.templateId } : {}),
       shadows: designIntent.renderControls?.shadows ?? true,
       decoration: designIntent.renderControls?.decoration ?? true,
       imagePriority: designIntent.renderControls?.imagePriority ?? false,

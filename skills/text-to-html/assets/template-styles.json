@@ -1,0 +1,132 @@
+{
+  "A": {
+    "name": "Swiss Ledger",
+    "themeId": "swiss-data",
+    "tokenOverrides": {
+      "fonts": {"display": "Arial, Noto Sans CJK SC, sans-serif", "body": "Arial, Noto Sans CJK SC, sans-serif"},
+      "colors": {"background": "#FFFFFF", "surface": "#F2F2F2", "text": "#0F0F0F", "muted": "#5E5E5E", "primary": "#0F0F0F", "accent": "#E63312", "primarySoft": "#F2F2F2", "border": "#D6D6D6"},
+      "radius": {"card": 0},
+      "shadow": {"card": "none"}
+    }
+  },
+  "B": {
+    "name": "Midnight Editorial",
+    "themeId": "dark-technical",
+    "tokenOverrides": {
+      "fonts": {"display": "Cambria, Times New Roman, Noto Serif CJK SC, serif", "body": "Calibri, Arial, Noto Sans CJK SC, sans-serif"},
+      "colors": {"background": "#0A1A2F", "surface": "#112440", "text": "#F3F5F7", "muted": "#9DB2CE", "primary": "#3FD0C9", "accent": "#E2B857", "primarySoft": "#1F3A5C", "border": "#1F3A5C"},
+      "radius": {"card": 2},
+      "shadow": {"card": "none"}
+    }
+  },
+  "C": {
+    "name": "Marigold Color Field",
+    "themeId": "warm-humanist",
+    "tokenOverrides": {
+      "fonts": {"display": "Calibri, Arial, Noto Sans CJK SC, sans-serif", "body": "Calibri, Arial, Noto Sans CJK SC, sans-serif"},
+      "colors": {"background": "#FFFFFF", "surface": "#F4F0FA", "text": "#2A1255", "muted": "#6B5C8A", "primary": "#2A1255", "accent": "#FFB400", "primarySoft": "#F4F0FA", "border": "#DDD3EE"},
+      "radius": {"card": 18},
+      "shadow": {"card": "none"}
+    }
+  },
+  "D": {
+    "name": "Government Briefing",
+    "themeId": "restrained-business",
+    "tokenOverrides": {
+      "fonts": {"display": "Georgia, Times New Roman, Noto Serif CJK SC, serif", "body": "Arial, Noto Sans CJK SC, sans-serif"},
+      "colors": {"background": "#FFFFFF", "surface": "#F3F2F1", "text": "#0B0C0C", "muted": "#505A5F", "primary": "#1A4480", "accent": "#4A77B4", "primarySoft": "#D6E2F2", "border": "#B1B4B6"},
+      "radius": {"card": 0},
+      "shadow": {"card": "none"}
+    }
+  },
+  "E": {
+    "name": "Academic Presentation",
+    "themeId": "editorial-magazine",
+    "tokenOverrides": {
+      "fonts": {"display": "Times New Roman, Noto Serif CJK SC, serif", "body": "Arial, Noto Sans CJK SC, sans-serif"},
+      "colors": {"background": "#FAF8F3", "surface": "#EFEBE3", "text": "#1A1A1A", "muted": "#5F5B54", "primary": "#8C1D2F", "accent": "#2F5D8A", "primarySoft": "#EFEBE3", "border": "#D9D3C7"},
+      "radius": {"card": 0},
+      "shadow": {"card": "none"}
+    }
+  },
+  "F": {
+    "name": "Terracotta Atelier",
+    "themeId": "warm-humanist",
+    "tokenOverrides": {
+      "fonts": {"display": "Century Gothic, Arial, Noto Sans CJK SC, sans-serif", "body": "Calibri, Arial, Noto Sans CJK SC, sans-serif"},
+      "colors": {"background": "#FBF4EA", "surface": "#FFFBF3", "text": "#3A2A22", "muted": "#7A6558", "primary": "#2F5A47", "accent": "#C4553A", "primarySoft": "#F2E4D2", "border": "#E2CFB8"},
+      "radius": {"card": 16},
+      "shadow": {"card": "none"}
+    }
+  },
+  "G": {
+    "name": "Terminal Grid",
+    "themeId": "dark-technical",
+    "tokenOverrides": {
+      "fonts": {"display": "Arial Black, Arial, Noto Sans CJK SC, sans-serif", "body": "Arial, Noto Sans CJK SC, sans-serif"},
+      "colors": {"background": "#0C0D0E", "surface": "#151718", "text": "#F2F4F1", "muted": "#8D9591", "primary": "#D4FF3A", "accent": "#5CE1E6", "primarySoft": "#151718", "border": "#2A2E30"},
+      "radius": {"card": 0},
+      "shadow": {"card": "none"}
+    }
+  },
+  "H": {
+    "name": "Emerald Deco",
+    "themeId": "dark-technical",
+    "tokenOverrides": {
+      "fonts": {"display": "Bookman Old Style, Times New Roman, Noto Serif CJK SC, serif", "body": "Calibri, Arial, Noto Sans CJK SC, sans-serif"},
+      "colors": {"background": "#0B3B33", "surface": "#11473D", "text": "#F3EBD8", "muted": "#9FB5AA", "primary": "#C9A55C", "accent": "#E8D9A8", "primarySoft": "#11473D", "border": "#8A7447"},
+      "radius": {"card": 0},
+      "shadow": {"card": "none"}
+    }
+  },
+  "I": {
+    "name": "Neo Brutalist Pop",
+    "themeId": "accessible-high-contrast",
+    "tokenOverrides": {
+      "fonts": {"display": "Trebuchet MS, Arial, Noto Sans CJK SC, sans-serif", "body": "Trebuchet MS, Arial, Noto Sans CJK SC, sans-serif"},
+      "colors": {"background": "#FFF9EC", "surface": "#FFFFFF", "text": "#111111", "muted": "#4A4A4A", "primary": "#111111", "accent": "#FFD84D", "primarySoft": "#FFD84D", "border": "#111111"},
+      "radius": {"card": 8},
+      "shadow": {"card": "3px 3px 0px rgba(17, 17, 17, 1)"}
+    }
+  },
+  "J": {
+    "name": "Ink and Vermilion",
+    "themeId": "editorial-magazine",
+    "tokenOverrides": {
+      "fonts": {"display": "Cambria, Times New Roman, Noto Serif CJK SC, serif", "body": "Calibri, Arial, Noto Sans CJK SC, sans-serif"},
+      "colors": {"background": "#FFFFFF", "surface": "#F1F2F4", "text": "#1B1F2A", "muted": "#3A4252", "primary": "#C8102E", "accent": "#2F6F62", "primarySoft": "#F1F2F4", "border": "#D9DCE2"},
+      "radius": {"card": 0},
+      "shadow": {"card": "none"}
+    }
+  },
+  "K": {
+    "name": "Blueprint Paper",
+    "themeId": "swiss-data",
+    "tokenOverrides": {
+      "fonts": {"display": "Rockwell, Times New Roman, Noto Serif CJK SC, serif", "body": "Calibri, Arial, Noto Sans CJK SC, sans-serif"},
+      "colors": {"background": "#F3F6F9", "surface": "#FFFFFF", "text": "#13202B", "muted": "#4F5F6E", "primary": "#1F5F99", "accent": "#F26A1B", "primarySoft": "#FFFFFF", "border": "#C9D5E0"},
+      "radius": {"card": 0},
+      "shadow": {"card": "none"}
+    }
+  },
+  "L": {
+    "name": "Graphite Rail",
+    "themeId": "restrained-business",
+    "tokenOverrides": {
+      "fonts": {"display": "Gill Sans MT, Arial, Noto Sans CJK SC, sans-serif", "body": "Gill Sans MT, Arial, Noto Sans CJK SC, sans-serif"},
+      "colors": {"background": "#EDEBE7", "surface": "#FAF9F7", "text": "#22262A", "muted": "#5F6670", "primary": "#2E6B6E", "accent": "#C4682F", "primarySoft": "#FAF9F7", "border": "#CFCBC4"},
+      "radius": {"card": 0},
+      "shadow": {"card": "none"}
+    }
+  },
+  "M": {
+    "name": "Docs Indigo",
+    "themeId": "restrained-business",
+    "tokenOverrides": {
+      "fonts": {"display": "Verdana, Arial, Noto Sans CJK SC, sans-serif", "body": "Calibri, Arial, Noto Sans CJK SC, sans-serif"},
+      "colors": {"background": "#F6F6FB", "surface": "#FFFFFF", "text": "#1B1B2F", "muted": "#5B5B78", "primary": "#4F46E5", "accent": "#059669", "primarySoft": "#FFFFFF", "border": "#DCDDEB"},
+      "radius": {"card": 8},
+      "shadow": {"card": "none"}
+    }
+  }
+}
