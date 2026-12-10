@@ -715,21 +715,24 @@ function checkListItemCollision(slide, tokens, options = {}) {
   }
   const issues = [];
   for (const [listParentId, items] of groups) {
-    const ordered = [...items].sort((a, b) => (num(a.listIndex, Number.MAX_SAFE_INTEGER) - num(b.listIndex, Number.MAX_SAFE_INTEGER)) || num(a.y) - num(b.y));
-    for (let index = 0; index < ordered.length - 1; index += 1) {
-      const current = ordered[index];
-      const next = ordered[index + 1];
+    const ordered = items.sort((a, b) => num(a.y) - num(b.y));
+    for (const [index, current] of ordered.entries()) {
       const measured = measuredTextResult(current, tokens, options);
       const paintedBottom = num(current.y) + Math.max(num(current.h), measured.requiredHeight);
-      if (paintedBottom <= num(next.y) + TOLERANCE_IN) continue;
-      issues.push({
-        severity: "high",
-        type: "list-item-collision",
-        message: `List ${listParentId} item ${current.id} intersects following item ${next.id}.`,
-        target: current.id,
-        relatedTarget: next.id,
-        suggestion: { h: measured.requiredHeight, nextY: paintedBottom + (num(current.style?.fontSize, 16) / 72) * 0.35 }
-      });
+      for (let other = index + 1; other < ordered.length; other += 1) {
+        const next = ordered[other];
+        if (paintedBottom <= num(next.y) + TOLERANCE_IN) break;
+        if (!horizontalOverlap(current, next)) continue;
+        issues.push({
+          severity: "high",
+          type: "list-item-collision",
+          message: `List ${listParentId} item ${current.id} intersects following item ${next.id}.`,
+          target: current.id,
+          relatedTarget: next.id,
+          suggestion: { h: measured.requiredHeight, nextY: paintedBottom + (num(current.style?.fontSize, 16) / 72) * 0.35 }
+        });
+        break;
+      }
     }
   }
   return issues;

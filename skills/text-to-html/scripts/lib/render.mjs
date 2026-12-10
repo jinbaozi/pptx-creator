@@ -276,7 +276,10 @@ function renderSlide(plan, slide, assetById, layout, variant = {}) {
   const className = `${slide.type}-slide variant-${variant.id ?? slide.type} density-${density}`;
   const footer = sourceFooter(plan, slide);
   const header = slide.type === "cover" ? "" : slideHeader(slide, variant);
+  const frameEdges = { D: ["top"], H: ["top", "left"], L: ["left"] };
+  const edges = frameEdges[plan.design?.policy?.renderControls?.templateId] ?? [];
   const decorations = [
+    ...edges.map(edge => `<div class="slide-decoration template-edge edge-${edge}" ${componentAttrs(`${slide.id}-edge-${edge}`, "shape", 'data-layout-role="decoration" aria-hidden="true"', { qaRegion: "decoration" })}></div>`),
     ...(slide.type === "cover" || slide.type === "closing" || variant.ambientDecoration
       ? [`<div class="slide-decoration slide-decor-orb" ${componentAttrs(`${slide.id}-decor-orb`, "shape", 'data-layout-role="decoration" aria-hidden="true"', { qaRegion: "decoration" })}></div>`]
       : []),
