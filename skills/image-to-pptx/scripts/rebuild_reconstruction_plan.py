@@ -13,6 +13,9 @@ import hashlib
 import json
 from pathlib import Path
 
+from PIL import Image
+
+from font_solver import remeasure_font_repairs
 from reconstruction_planner import ReconstructionPlanError, build_reconstruction_plan
 
 
@@ -29,15 +32,32 @@ def _safe_report_path(report_path: Path, package_root: Path) -> Path:
     return resolved
 
 
+def _verified_file(root: Path, name: str, digest: str) -> Path:
+    path = _safe_report_path(Path(name), root)
+    if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+        raise ReconstructionPlanError("E_FONT_INVENTORY", "font repair input digest mismatch")
+    return path
+
+
 def rebuild(analysis_path: Path, report_path: Path, package_root: Path) -> dict:
     report_path = _safe_report_path(report_path, package_root)
     analysis = json.loads(analysis_path.read_text(encoding="utf-8"))
     pages = []
+    inventory = None
     for slide in analysis.get("slides", []):
         bound_refs = {str(slide.get("sourceRef", ""))}
         bound_refs.update(str(item.get("sourceRef")) for item in slide.get("objects", []) if item.get("sourceRef"))
         bound_refs.update(str(item.get("sourceRef")) for item in slide.get("ownershipReport", {}).get("assets", []) if item.get("sourceRef"))
         source_records = [source for source in analysis.get("sources", []) if str(source.get("id")) in bound_refs]
+        if any("fontRepair" in item for item in slide.get("objects", [])):
+            if inventory is None:
+                ref = analysis["fontInventoryRef"]
+                path = _verified_file(package_root, ref["path"], ref["sha256"])
+                inventory = json.loads(path.read_text(encoding="utf-8"))
+            source = next(s for s in source_records if s["id"] == slide["sourceRef"])
+            image_path = _verified_file(package_root, source["normalizedPath"], source["normalizedSha256"])
+            with Image.open(image_path) as image:
+                remeasure_font_repairs(slide, image, inventory)
         try:
             route_overrides = dict(slide.get("routeOverrides", {}))
             page = build_reconstruction_plan(

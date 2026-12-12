@@ -849,6 +849,7 @@ def solve_text_style(
     page_budget: dict[str, int] | None = None,
     object_id: str | None = None,
     tier_requirements: dict[str, dict[str, Any]] | None = None,
+    fixed_trial: tuple[float, int, float, float, float] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], str]:
     state = page_budget or {"evaluated": 0, "limit": FONT_PAGE_BUDGET}
     state.setdefault("evaluated", 0)
@@ -981,7 +982,9 @@ def solve_text_style(
             f"requiredFamilies={len(families)} available={max(0, available)}"
         )
     line_budget = min(line_budget, available)
-    trials = _ink_trials(inventory, families, text, requested_weights, target_bbox, target_width, complex_run)
+    trials = [fixed_trial] if fixed_trial is not None else _ink_trials(
+        inventory, families, text, requested_weights, target_bbox, target_width, complex_run
+    )
     combinations = [(i, trial) for trial in trials for i in range(len(families))][:line_budget]
     candidates: list[dict[str, Any]] = []
     attempted = 0
@@ -1313,7 +1316,7 @@ def apply_typography_tiers(
                 "memberRefs": [str(item.get("id")) for item in members],
                 "fontFamily": family,
                 "fontWeight": weight,
-                "baseFontSizePt": round(base_size, 2),
+                "baseFontSizePt": base_size,
                 "lineHeightPt": line_height,
                 "textBoxWidthScale": width_scale,
                 "align": align,
@@ -1339,3 +1342,63 @@ def apply_typography_tiers(
             }
         )
     return tiers
+
+def remeasure_font_repairs(slide, image, inventory):
+    """Consume bounded intents on an isolated candidate, never retag old metrics."""
+    objects = {o["id"]: o for o in slide["objects"] if o["type"] == "text"}
+    faces = {face["faceId"]: face for face in inventory["faces"]}
+    budget = {"evaluated": 0, "limit": FONT_PAGE_BUDGET}
+    for tier in slide["typographyTiers"]:
+        members = [objects[ref] for ref in tier["memberRefs"]]
+        requests = [obj["fontRepair"] for obj in members if "fontRepair" in obj]
+        if not requests:
+            continue
+        # The on-disk contract allows a single measured representative per
+        # tier. An incomplete edit may neither relabel nor change its siblings.
+        if len(requests) != len(members) or any(r != requests[0] for r in requests):
+            raise ValueError("partial or conflicting shared typography repair")
+        members.sort(key=lambda o: o["fontSolver"]["representativeReuse"])
+        old = members[0]["fontSolver"]["selected"]
+        request = requests[0]
+        size, spacing = request["fontSizePt"], request["charSpacingPt"]
+        if (set(request) != {"fontSizePt", "charSpacingPt"} or
+                not max(6, old["fontSizePt"] * 0.8 - 0.0001) <= size <= old["fontSizePt"] * 1.14 + 0.0001 or
+                not -2 <= spacing <= 8 or not -1.5001 <= spacing - old["charSpacingPt"] <= 6.0001):
+            raise ValueError("font repair exceeds bounds")
+        face = dict(faces[old["faceId"]])
+        fixed = {"candidateFamilies": [old["selectionFamily"]], "faces": [face]}
+        trial = (size, old["requestedWeight"], spacing,
+                 round(old["lineHeightPt"] * size / old["fontSizePt"], 2), old["textBoxWidthScale"])
+        required = {tier["name"]: {"requiredText": "".join(o["text"] for o in members)}}
+        lines = []
+        for obj in members:
+            style = obj["style"]
+            if (style["fontSizePt"] != old["fontSizePt"] or style["charSpacingPt"] != old["charSpacingPt"]
+                    or style["fontFamily"] != old["family"] or style["fontWeight"] != old["weight"]):
+                raise ValueError("font repair does not match prior selected style")
+            line = {"id": obj["id"], "role": tier["name"].lower().replace(" ", "-"),
+                    "pixelBox": obj["pixelBox"], "align": style["align"], "color": style["color"]}
+            measured, box, evidence, _ = solve_text_style(
+                image, obj["pixelBox"], obj["text"], line, fixed, budget, obj["id"], required, fixed_trial=trial
+            )
+            if evidence["selected"]["faceDigest"] != old["faceDigest"]:
+                raise ValueError("selected font digest changed during repair")
+            style.pop("lineSpacingPt", None)
+            style.pop("valign", None)
+            style.update(measured)
+            # Keep the calibrated origin including any requested translation.
+            # Grow the height only if needed and never shift a box to hide overflow.
+            render = obj["renderBox"]
+            height = max(render["h"], box["h"])
+            if render["y"] + height > image.height:
+                raise ValueError("font repair exceeds slide bounds")
+            render["h"] = height
+            obj["fontSolver"] = evidence
+            obj.pop("fontRepair")
+            lines.append(line)
+        [updated] = apply_typography_tiers(members, lines, image.size, fixed)
+        if updated["id"] != tier["id"]:
+            raise ValueError("font repair cannot change the source typography tier")
+        tier.update(updated)
+    if any("fontRepair" in o for o in slide["objects"]):
+        raise ValueError("unresolved font repair target")
