@@ -1,4 +1,4 @@
-import importlib.util
+import sys
 import json
 from argparse import Namespace
 from unittest.mock import patch
@@ -9,9 +9,8 @@ from pathlib import Path
 from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parents[1]
-SPEC = importlib.util.spec_from_file_location("measure_visual", ROOT / "scripts" / "measure_visual.py")
-MEASURE = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(MEASURE)
+sys.path.insert(0, str(ROOT / "scripts"))
+import measure_visual as MEASURE
 
 
 class MeasureTest(unittest.TestCase):

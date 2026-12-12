@@ -12,12 +12,13 @@ from collections import Counter, defaultdict
 from functools import lru_cache
 from io import BytesIO
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import Any
 
 from PIL import Image, ImageChops, ImageStat
 import numpy as np
 import pytesseract
+
+from ocr_batch import recognize_batch
 
 THRESHOLDS = {
     "ssim": {"min": 0.94},
@@ -117,6 +118,8 @@ def cer(left: str, right: str) -> float:
     right = normalize_ocr_text(right)
     if left == right:
         return 0.0
+    if not left or not right:
+        return 1.0
     previous = list(range(len(right) + 1))
     for index, left_character in enumerate(left, 1):
         row = [index]
@@ -129,20 +132,12 @@ def cer(left: str, right: str) -> float:
                 )
             )
         previous = row
-    if not left:
-        return 0.0 if not right else 1.0
     return previous[-1] / len(left)
 
 
 def region_category(item: dict[str, Any]) -> str:
     object_type = str(item.get("type", "")).lower()
-    if object_type == "text":
-        return "text"
-    if object_type in {"shape", "connector", "table"}:
-        return "shape"
-    if object_type == "image":
-        return "image"
-    return "shape"
+    return object_type if object_type in {"text", "image"} else "shape"
 
 
 def _safe_box(box: dict[str, Any], width: int, height: int) -> tuple[int, int, int, int] | None:
@@ -291,82 +286,16 @@ def tolerant_iou(left: dict[str, float], right: dict[str, float]) -> float:
     # One pixel on each observation accounts for OCR edge quantization; the
     # candidate geometry is still repaired and the 0.90 acceptance threshold
     # remains unchanged.
-    left = {
-        "x": left["x"] - 1,
-        "y": left["y"] - 1,
-        "w": left["w"] + 2,
-        "h": left["h"] + 2,
-    }
-    right = {
-        "x": right["x"] - 1,
-        "y": right["y"] - 1,
-        "w": right["w"] + 2,
-        "h": right["h"] + 2,
-    }
-    x1 = max(left["x"], right["x"])
-    y1 = max(left["y"], right["y"])
-    x2 = min(left["x"] + left["w"], right["x"] + right["w"])
-    y2 = min(left["y"] + left["h"], right["y"] + right["h"])
+    x1 = max(left["x"], right["x"]) - 1
+    y1 = max(left["y"], right["y"]) - 1
+    x2 = min(left["x"] + left["w"], right["x"] + right["w"]) + 1
+    y2 = min(left["y"] + left["h"], right["y"] + right["h"]) + 1
     intersection = max(0, x2 - x1) * max(0, y2 - y1)
-    union = left["w"] * left["h"] + right["w"] * right["h"] - intersection
+    union = (left["w"] + 2) * (left["h"] + 2) + (right["w"] + 2) * (right["h"] + 2) - intersection
     return intersection / max(1, union)
 
 
-def ocr_lines(path: Path | Image.Image, langs: str) -> tuple[str, list[dict[str, Any]]]:
-    payload = pytesseract.image_to_data(
-        _rgb(path), lang=langs, config="--psm 11", output_type=pytesseract.Output.DICT,
-    )
-    groups: dict[tuple[int, int, int], list[dict[str, Any]]] = defaultdict(list)
-    words: list[str] = []
-    for index, value in enumerate(payload.get("text", [])):
-        text = str(value).strip()
-        if not text:
-            continue
-        try:
-            confidence = float(payload["conf"][index])
-            box = {
-                "x": int(payload["left"][index]),
-                "y": int(payload["top"][index]),
-                "w": int(payload["width"][index]),
-                "h": int(payload["height"][index]),
-            }
-        except (KeyError, TypeError, ValueError):
-            continue
-        if confidence < 0 or box["w"] <= 0 or box["h"] <= 0:
-            continue
-        words.append(text)
-        key = (
-            int(payload.get("block_num", [0] * len(payload["text"]))[index]),
-            int(payload.get("par_num", [0] * len(payload["text"]))[index]),
-            int(payload.get("line_num", [0] * len(payload["text"]))[index]),
-        )
-        groups[key].append({"text": text, "pixelBox": box})
-    lines = []
-    for values in groups.values():
-        values.sort(key=lambda item: item["pixelBox"]["x"])
-        boxes = [item["pixelBox"] for item in values]
-        x = min(item["x"] for item in boxes)
-        y = min(item["y"] for item in boxes)
-        right = max(item["x"] + item["w"] for item in boxes)
-        bottom = max(item["y"] + item["h"] for item in boxes)
-        lines.append(
-            {
-                "text": " ".join(item["text"] for item in values),
-                "pixelBox": {"x": x, "y": y, "w": right - x, "h": bottom - y},
-            }
-        )
-    lines.sort(key=lambda item: (item["pixelBox"]["y"], item["pixelBox"]["x"]))
-    return " ".join(words), lines
-
-
-def _line_words(ocr_crop: Image.Image, left: int, top: int, langs: str) -> list[dict[str, Any]]:
-    payload = pytesseract.image_to_data(
-        ocr_crop,
-        lang=langs,
-        config="--psm 7",
-        output_type=pytesseract.Output.DICT,
-    )
-    recognized_words = []
+def _words(payload, left=0, top=0):
     for index, raw in enumerate(payload.get("text", [])):
         text = str(raw).strip()
         if not text:
@@ -381,10 +310,43 @@ def _line_words(ocr_crop: Image.Image, left: int, top: int, langs: str) -> list[
             }
         except (KeyError, TypeError, ValueError):
             continue
-        if confidence < 0 or box["w"] <= 0 or box["h"] <= 0:
-            continue
-        recognized_words.append({"text": text, "pixelBox": box, "confidence": confidence})
-    return recognized_words
+        if confidence >= 0 and box["w"] > 0 and box["h"] > 0:
+            yield index, {"text": text, "pixelBox": box, "confidence": confidence}
+
+
+def _word_bounds(words, left=0, top=0):
+    if not words:
+        return {"x": left, "y": top, "w": 0, "h": 0}
+    boxes = [word["pixelBox"] for word in words]
+    x = min(box["x"] for box in boxes)
+    y = min(box["y"] for box in boxes)
+    right = max(box["x"] + box["w"] for box in boxes)
+    bottom = max(box["y"] + box["h"] for box in boxes)
+    return {"x": x, "y": y, "w": right - x, "h": bottom - y}
+
+
+def ocr_lines(path: Path | Image.Image, langs: str) -> tuple[str, list[dict[str, Any]]]:
+    payload = pytesseract.image_to_data(
+        _rgb(path), lang=langs, config="--psm 11", output_type=pytesseract.Output.DICT,
+    )
+    groups = defaultdict(list)
+    words = []
+    columns = [payload.get(key) for key in ("block_num", "par_num", "line_num")]
+    for index, word in _words(payload):
+        words.append(word["text"])
+        key = tuple(int(column[index]) if column is not None else 0 for column in columns)
+        groups[key].append(word)
+    lines = []
+    for values in groups.values():
+        values.sort(key=lambda item: item["pixelBox"]["x"])
+        lines.append({"text": " ".join(item["text"] for item in values), "pixelBox": _word_bounds(values)})
+    lines.sort(key=lambda item: (item["pixelBox"]["y"], item["pixelBox"]["x"]))
+    return " ".join(words), lines
+
+
+def _line_words(ocr_crop: Image.Image, left: int, top: int, langs: str) -> list[dict[str, Any]]:
+    payload = pytesseract.image_to_data(ocr_crop, lang=langs, config="--psm 7", output_type=pytesseract.Output.DICT)
+    return [word for _, word in _words(payload, left, top)]
 
 
 def _split_background_retry(image, box, langs, primary):
@@ -412,6 +374,37 @@ def _split_background_retry(image, box, langs, primary):
             "method": "column-contrast-psm-7"}
 
 
+def _crop_batches(items):
+    """Bound total decoded crop memory even for overlapping large regions."""
+    start = pixels = 0
+    for i, item in enumerate(items):
+        box = item.get("renderBox") or item.get("pixelBox") or item
+        area = (box.get("w", 0) + 12) * (box.get("h", 0) + 8)
+        if i > start and (i - start >= 128 or pixels + area > 8_000_000):
+            yield items[start:i]
+            start, pixels = i, 0
+        pixels += area
+    if start < len(items):
+        yield items[start:]
+
+
+def _localized_payloads(image, expected, langs):
+    for batch in _crop_batches(expected):
+        crops = []
+        anchors = []
+        for item in batch:
+            box = item.get("renderBox") or item["pixelBox"]
+            left, top = max(0, math.floor(box["x"] - 6)), max(0, math.floor(box["y"] - 4))
+            right = min(image.width, math.ceil(box["x"] + box["w"] + 6))
+            bottom = min(image.height, math.ceil(box["y"] + box["h"] + 4))
+            crop = image.crop((left, top, right, bottom))
+            if item.get("recognitionPass") == "red-threshold-130":
+                crop = crop.getchannel("R").point(lambda value: 255 if value > 130 else 0)
+            crops.append(crop)
+            anchors.append((left, top))
+        yield from zip(batch, anchors, recognize_batch(crops, langs, 7))
+
+
 def localized_ocr_lines(
     path: Path | Image.Image, expected: list[dict[str, Any]], langs: str
 ) -> list[dict[str, Any]]:
@@ -423,19 +416,8 @@ def localized_ocr_lines(
     """
     image = _rgb(path)
     measured = []
-    for item in expected:
-        source_box = item.get("renderBox") or item["pixelBox"]
-        left = max(0, math.floor(source_box["x"] - 6))
-        top = max(0, math.floor(source_box["y"] - 4))
-        right = min(image.width, math.ceil(source_box["x"] + source_box["w"] + 6))
-        bottom = min(image.height, math.ceil(source_box["y"] + source_box["h"] + 4))
-        crop = image.crop((left, top, right, bottom))
-        ocr_crop = (
-            crop.getchannel("R").point(lambda value: 255 if value > 130 else 0)
-            if item.get("recognitionPass") == "red-threshold-130"
-            else crop
-        )
-        recognized_words = _line_words(ocr_crop, left, top, langs)
+    for item, (left, top), payload in _localized_payloads(image, expected, langs):
+        recognized_words = [word for _, word in _words(payload, left, top)]
         expected_word_count = max(1, len(str(item.get("text", "")).split()))
         retry = None
         selected_words = recognized_words
@@ -462,15 +444,7 @@ def localized_ocr_lines(
                 _, start, length = best
                 selected_words = recognized_words[start : start + length]
         words = [word["text"] for word in selected_words]
-        boxes = [word["pixelBox"] for word in selected_words]
-        if boxes:
-            x = min(box["x"] for box in boxes)
-            y = min(box["y"] for box in boxes)
-            far_x = max(box["x"] + box["w"] for box in boxes)
-            far_y = max(box["y"] + box["h"] for box in boxes)
-            pixel_box = {"x": x, "y": y, "w": far_x - x, "h": far_y - y}
-        else:
-            pixel_box = {"x": left, "y": top, "w": 0, "h": 0}
+        pixel_box = _word_bounds(selected_words, left, top)
         measured.append(
             {
                 **({"id": item["id"]} if "id" in item else {}),
@@ -526,12 +500,7 @@ def ocr_evidence_cer(
             for token in (text_key(value) for value in str(item.get("text", "")).split())
             if token
         )
-        return Counter(
-            {
-                token: max(global_counts[token], localized_counts[token])
-                for token in set(global_counts) | set(localized_counts)
-            }
-        )
+        return global_counts | localized_counts
 
     def weight(token: str) -> float:
         # One- and two-character chart labels are intrinsically noisy under
@@ -553,98 +522,69 @@ def ocr_evidence_cer(
     return min(1.0, numerator / denominator)
 
 
-def pixel_metrics(source: Path | Image.Image, render: Path | Image.Image, diff_path: Path) -> dict[str, Any]:
-    left, right = _rgb(source), _rgb(render)
-    if left.size != right.size:
+def _pixel_evidence(left, right, difference, unavailable=None):
+    if unavailable:
         return {
-            "sizeMatch": False,
-            "sourceSize": {"width": left.width, "height": left.height},
-            "renderSize": {"width": right.width, "height": right.height},
-            "ssim": None,
-            "ssimStatus": {"status": "unavailable", "reason": "size-mismatch"},
-            "ssimMetric": ssim_metadata(),
-            "normalizedMae": None,
-            "worstTileMae": None,
-            "worstTileBadPixelRatio": None,
+            "ssim": None, "ssimStatus": {"status": "unavailable", "reason": unavailable},
+            "ssimMetric": ssim_metadata(), "normalizedMae": None,
         }
-    difference = ImageChops.difference(left, right)
-    diff_path.parent.mkdir(parents=True, exist_ok=True)
-    difference.save(diff_path)
-    normalized_mae = sum(ImageStat.Stat(difference).mean) / (3 * 255)
     try:
-        ssim = ssim_v2(left, right)
-        ssim_status = {"status": "available"}
+        ssim = round(max(-1, min(1, ssim_v2(left, right))), 8)
+        status = {"status": "available"}
     except Exception as error:
         ssim = None
-        ssim_status = {"status": "unavailable", "reason": str(error)}
-    tile_mae: list[float] = []
-    bad_ratio: list[float] = []
-    bad_mask = difference.convert("L").point(lambda value: 255 if value >= 24 else 0)
-    for top in range(0, left.height, 64):
-        for x in range(0, left.width, 64):
-            box = (x, top, min(left.width, x + 64), min(left.height, top + 64))
-            tile_mae.append(
-                sum(ImageStat.Stat(difference.crop(box)).mean) / (3 * 255)
-            )
-    for top in range(0, left.height, 32):
-        for x in range(0, left.width, 32):
-            box = (x, top, min(left.width, x + 32), min(left.height, top + 32))
-            bad_ratio.append(ImageStat.Stat(bad_mask.crop(box)).mean[0] / 255)
-    result = {
-        "sizeMatch": True,
+        status = {"status": "unavailable", "reason": str(error)}
+    return {
+        "ssim": ssim, "ssimStatus": status, "ssimMetric": ssim_metadata(),
+        "normalizedMae": round(sum(ImageStat.Stat(difference).mean) / (3 * 255), 8),
+    }
+
+
+def _worst_tile(image: Image.Image, step: int):
+    def means():
+        for y in range(0, image.height, step):
+            for x in range(0, image.width, step):
+                tile = image.crop((x, y, min(image.width, x + step), min(image.height, y + step)))
+                values = ImageStat.Stat(tile).mean
+                yield sum(values) / (len(values) * 255)
+    return round(max(means(), default=0), 8)
+
+
+def pixel_metrics(source: Path | Image.Image, render: Path | Image.Image, diff_path: Path) -> dict[str, Any]:
+    left, right = _rgb(source), _rgb(render)
+    matched = left.size == right.size
+    if matched:
+        difference = ImageChops.difference(left, right)
+        diff_path.parent.mkdir(parents=True, exist_ok=True)
+        difference.save(diff_path)
+        bad_mask = difference.convert("L").point(lambda value: 255 if value >= 24 else 0)
+        metrics = _pixel_evidence(left, right, difference)
+    else:
+        metrics = _pixel_evidence(left, right, None, "size-mismatch")
+    return {
+        "sizeMatch": matched,
         "sourceSize": {"width": left.width, "height": left.height},
         "renderSize": {"width": right.width, "height": right.height},
-        "ssim": round(max(-1, min(1, ssim)), 8) if ssim is not None else None,
-        "ssimStatus": ssim_status,
-        "ssimMetric": ssim_metadata(),
-        "normalizedMae": round(normalized_mae, 8),
-        "worstTileMae": round(max(tile_mae, default=0), 8),
-        "worstTileBadPixelRatio": round(max(bad_ratio, default=0), 8),
+        **metrics,
+        "worstTileMae": _worst_tile(difference, 64) if matched else None,
+        "worstTileBadPixelRatio": _worst_tile(bad_mask, 32) if matched else None,
     }
-    return result
 
 
 def region_pixel_metrics(source: Path | Image.Image, render: Path | Image.Image, box: dict[str, Any]) -> dict[str, Any]:
     """Compare one source-bound region without adding a new hard gate."""
     left, right = _rgb(source), _rgb(render)
-    if left.size != right.size:
-        return {
-            "sizeMatch": False,
-            "ssim": None,
-            "ssimStatus": {"status": "unavailable", "reason": "size-mismatch"},
-            "ssimMetric": ssim_metadata(),
-            "normalizedMae": None,
-            "pixelCount": 0,
-        }
-    safe = _safe_box(box, left.width, left.height)
-    if safe is None:
-        return {
-            "sizeMatch": True,
-            "ssim": None,
-            "ssimStatus": {"status": "unavailable", "reason": "invalid-box"},
-            "ssimMetric": ssim_metadata(),
-            "normalizedMae": None,
-            "pixelCount": 0,
-        }
-    source_crop = left.crop(safe)
-    render_crop = right.crop(safe)
-    difference = ImageChops.difference(source_crop, render_crop)
-    normalized_mae = sum(ImageStat.Stat(difference).mean) / (3 * 255)
-    try:
-        ssim = ssim_v2(source_crop, render_crop)
-        ssim_status = {"status": "available"}
-    except Exception as error:
-        ssim = None
-        ssim_status = {"status": "unavailable", "reason": str(error)}
-    result = {
+    matched = left.size == right.size
+    safe = _safe_box(box, left.width, left.height) if matched else None
+    if not safe:
+        reason = "invalid-box" if matched else "size-mismatch"
+        return {"sizeMatch": matched, **_pixel_evidence(left, right, None, reason), "pixelCount": 0}
+    left, right = left.crop(safe), right.crop(safe)
+    return {
         "sizeMatch": True,
-        "ssim": round(max(-1, min(1, ssim)), 8) if ssim is not None else None,
-        "ssimStatus": ssim_status,
-        "ssimMetric": ssim_metadata(),
-        "normalizedMae": round(normalized_mae, 8),
-        "pixelCount": source_crop.width * source_crop.height,
+        **_pixel_evidence(left, right, ImageChops.difference(left, right)),
+        "pixelCount": left.width * left.height,
     }
-    return result
 
 
 def _metric_unavailable(reason: str, method: str = "source-render-crop") -> dict[str, Any]:
@@ -695,40 +635,20 @@ def _crop_text(path: Path | Image.Image, box: dict[str, Any], langs: str) -> tup
 def _crop_texts(image: Image.Image, boxes: list[dict[str, Any]], langs: str):
     """Read bounded lists of independent PSM 6 crops in page order."""
     results = []
-    batch_size = 128
-    for start in range(0, len(boxes), batch_size):
-        batch = boxes[start:start + batch_size]
+    for batch in _crop_batches(boxes):
         if len(batch) == 1:
             results.append(_crop_text(image, batch[0], langs))
             continue
-        observed = {}
+        crops = {}
+        for i, box in enumerate(batch):
+            safe = _safe_box(box, image.width, image.height)
+            if safe and safe[2] - safe[0] >= 2 and safe[3] - safe[1] >= 2:
+                crops[i] = image.crop(safe)
         try:
-            with TemporaryDirectory(prefix="region-ocr-") as directory:
-                root = Path(directory).resolve()
-                if "\n" in str(root) or "\r" in str(root):
-                    raise ValueError("Unsafe OCR list path")
-                names = {}
-                for i, box in enumerate(batch):
-                    safe = _safe_box(box, image.width, image.height)
-                    if not safe or safe[2] - safe[0] < 2 or safe[3] - safe[1] < 2:
-                        continue  # _crop_text records the exact reason below.
-                    name = root / f"{i}.png"
-                    image.crop(safe).save(name)
-                    names[i] = name
-                if len(names) > 1:
-                    manifest = root / "pages.txt"
-                    manifest.write_text("".join(f"{name}\n" for name in names.values()), encoding="utf-8")
-                    # No adaptive training or document dictionary across crops.
-                    text = pytesseract.image_to_string(
-                        str(manifest), lang=langs,
-                        config="--psm 6 -c classify_enable_learning=0 -c tessedit_enable_doc_dict=0",
-                    )
-                    pages = text.split("\f")  # Empty pages still occupy one slot.
-                    if len(pages) == len(names):
-                        observed = {i: _regional_text(page) for i, page in zip(names, pages)}
+            texts = recognize_batch(list(crops.values()), langs, 6, text=True, indices=list(crops))
+            observed = {i: _regional_text(text) for i, text in zip(crops, texts)}
         except (OSError, ValueError, TypeError, OverflowError, RuntimeError):
-            # Some engines lack list support. Never assign partial evidence.
-            observed.clear()
+            observed = {}  # Report individual failures separately below.
         results.extend(observed[i] if i in observed else _crop_text(image, box, langs)
                        for i, box in enumerate(batch))
     return results
@@ -817,8 +737,6 @@ def _region_bbox_iou(
     if not values:
         return None, _metric_unavailable("no-measured-member-boxes", "regional-object-bbox")
     status = {"status": "measured", "method": "regional-member-object-bbox", "measuredCount": len(values), "memberCount": len(profile.get("objectRefs", []))}
-    if missing:
-        status["unavailableMembers"] = sorted(missing)
     return round(sum(values) / len(values), 6), status
 
 
@@ -1153,8 +1071,7 @@ def match_text(
         ]
         if not candidates:
             ious.append(0)
-            direct_value = rendered[direct]["text"] if direct in available else ""
-            recognized.append(direct_value)
+            recognized.append("")
             continue
         selected = max(
             candidates,
@@ -1169,9 +1086,7 @@ def match_text(
         text_matches = text_key(actual_text) == text_key(item["text"])
         matched += int(text_matches)
         recognized.append(actual_text)
-        width_ratio = target["w"] / max(1, actual["w"])
-        height_ratio = target["h"] / max(1, actual["h"])
-        font_scale = height_ratio
+        font_scale = target["h"] / max(1, actual["h"])
         projected_width = actual["w"] * font_scale
         character_gaps = max(1, len(item["text"]) - 1)
         char_spacing_delta = (target["w"] - projected_width) / character_gaps * 0.75
