@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { htmlSnapshot } from "./parsers/html/slide-ir.mjs";
+import { projectPptx } from "./renderers/pptx/project.mjs";
 import { auditSourceContent } from "./lib/source-content-audit.mjs";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -1964,7 +1966,7 @@ export async function runConversion(inputPath, outputPath, options = {}) {
       prepared.browserHtmlPath,
       manifestPath,
       {
-        measurements,
+        measurements, deferWrite: true,
         materializeCharts(root, manifest, html) {
           sourceRoot = root;
           sourceHtml = html;
@@ -2031,6 +2033,10 @@ export async function runConversion(inputPath, outputPath, options = {}) {
       "utf8"
     );
 
+    const irContext = { measurements, localizedAssets, fallbacks, fontCatalog, tokens: effectiveDesign.tokens, files: new Map() };
+    validateManifestContract(manifest, outputDir);
+    let candidate = htmlSnapshot(manifest, irContext);
+    manifest = projectPptx(candidate, manifest);
     const contract = validateManifestContract(manifest, outputDir);
     await writeFile(
       join(outputDir, "contract-report.json"),
@@ -2066,6 +2072,11 @@ export async function runConversion(inputPath, outputPath, options = {}) {
       const attemptDir = join(outputDir, "evidence", `attempt-${attempt}`);
       await mkdir(attemptDir, { recursive: true });
       await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+      const irReport = {
+        phase: candidate.ir.phase, sha256: candidate.sha256, revision: candidate.ir.meta.revision,
+        missingFaces: candidate.missing, objects: candidate.bindings.size
+      };
+      await writeFile(join(attemptDir, "slide-ir.json"), JSON.stringify(candidate.ir) + "\n");
       const layout = preflightLayout(manifest, {
         strict: true,
         mode: "replica",
@@ -2106,7 +2117,7 @@ export async function runConversion(inputPath, outputPath, options = {}) {
         `${JSON.stringify(structureFidelity, null, 2)}\n`,
         "utf8"
       );
-      const sourceContent = await auditSourceContent({measurements,manifest,pptxPath:candidatePath});
+      const sourceContent = await auditSourceContent({ measurements, manifest, pptxPath: candidatePath, sourceRoot });
       await writeFile(join(attemptDir, "source-content-audit.json"), JSON.stringify(sourceContent,null,2)+"\n");
       const renderDir = join(attemptDir, "render");
       const preview = await renderPreview(candidatePath, renderDir);
@@ -2148,6 +2159,7 @@ export async function runConversion(inputPath, outputPath, options = {}) {
         && editability.passed
         && preview.previewCount === manifest.slides.length;
       const attemptRecord = {
+        slideIR: irReport,
         attempt,
         passed,
         layout: layout.summary,
@@ -2190,7 +2202,10 @@ export async function runConversion(inputPath, outputPath, options = {}) {
       const repaired = applyAutomaticRepairs(manifest, layout.checks);
       attemptRecord.repairs = repaired.repairs;
       if (repaired.repairs.length === 0) break;
-      manifest = repaired.manifest;
+      candidate = htmlSnapshot(repaired.manifest, { ...irContext, parent: candidate });
+      manifest = projectPptx(candidate, repaired.manifest);
+      validateManifestContract(manifest, outputDir);
+      assertNoFullSlideRaster(manifest, fallbacks);
     }
 
     if (!success) {
@@ -2202,7 +2217,7 @@ export async function runConversion(inputPath, outputPath, options = {}) {
       );
     }
 
-    await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+    await copyFile(join(outputDir, "evidence", "attempt-" + success.attempt, "slide-ir.json"), join(outputDir, "slide-ir.json"));
     await writeFile(
       join(outputDir, "layout-safety-report.json"),
       `${JSON.stringify(success.layoutWire, null, 2)}\n`,
@@ -2296,6 +2311,8 @@ export async function runConversion(inputPath, outputPath, options = {}) {
       maxRepairAttempts: effectiveOptions.maxRepairAttempts,
       browserTimeoutMs: effectiveOptions.browserTimeoutMs,
       runtimeEvidence,
+      slideIR: { ...attempts.at(-1).slideIR, path: "slide-ir.json",
+        bindings: Object.fromEntries([...candidate.bindings].map(([key, element]) => [key, element.id])) },
       gates: {
         htmlLayout: htmlLayout.summary,
         mobileHtmlDiagnostic: mobileLayout.summary,
@@ -2364,6 +2381,7 @@ export async function runConversion(inputPath, outputPath, options = {}) {
     );
     const artifactPaths = [
       "final.pptx",
+      "slide-ir.json",
       "deck.manifest.json",
       "presentation-package.json",
       "qa-report.json",

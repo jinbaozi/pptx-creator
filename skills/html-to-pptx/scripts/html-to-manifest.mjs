@@ -329,7 +329,7 @@ export async function writeManifestFromHtml(inputPath, outputPath, options = {})
     );
   }
   await localizeRemoteAssets(manifest, manifestDir, options);
-  await writeFile(resolvedOutput, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+  if (!options.deferWrite) await writeFile(resolvedOutput, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
   // Always write inputHints.json alongside the manifest.
   const inputHintsPath = resolve(manifestDir, "inputHints.json");
   const inputHints = result.inputHints ?? { viewportSize: { w: 1280, h: 720 }, imageDimensions: [], detectedPalette: [], ocrAvailability: "deferred" };

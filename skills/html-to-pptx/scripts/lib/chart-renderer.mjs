@@ -560,6 +560,7 @@ export function nativeChartSpec(element, designTokens = {}) {
 }
 
 export function expandChartElement(element) {
+  if (element?.projectedChildren) return element.projectedChildren;
   if (!element || element.type !== "chart") return [element];
   if (isNativeChartElement(element)) return [element];
   const kind = element.kind;

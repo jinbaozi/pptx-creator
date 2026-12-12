@@ -1,4 +1,5 @@
 export function expandDiagramElement(element) {
+  if (element?.projectedChildren) return element.projectedChildren;
   if (element.kind === "layeredArchitecture" || element.kind === "capabilityStack" || element.kind === "compilerPipeline") {
     return expandLayered(element);
   }
