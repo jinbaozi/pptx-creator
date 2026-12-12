@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
+import { snapshot } from "../scripts/core/ir/snapshot.mjs";
 import { runConversion } from "../scripts/convert.mjs";
 
 const visualIt = process.env.PLAYWRIGHT_RUN === "1" ? it : it.skip;
@@ -181,6 +182,19 @@ describe("HTML -> editable PPTX visual proof", () => {
     expect(result.nativeCoverage).toBeGreaterThanOrEqual(minimumCoverage);
     await access(join(output, "final.pptx"));
     const qa = JSON.parse(await readFile(join(output, "qa-report.json"), "utf8"));
+    const { ir, sha256 } = snapshot(JSON.parse(await readFile(join(output, "slide-ir.json"), "utf8")));
+    expect(qa.slideIR.sha256).toBe(sha256);
+    expect(qa.attempts.at(-1).slideIR.revision).toBe(qa.repairAttempts);
+    expect(qa.gates.contentCorrectness.passed).toBe(true);
+    if (fixture === "complex") {
+      const nodes = ir.slides[0].nodes;
+      const label = nodes.find(n => qa.slideIR.bindings[n.id] === "local-effect-001");
+      expect(label.content.kind).toBe("text");
+      const fragment = nodes.find(n => n.content.kind === "fragment");
+      expect(fragment.output.fallback.dpi).toBe(288);
+      expect(ir.slides[1].nodes.some(n => n.content.kind === "table")).toBe(true);
+      expect(ir.slides[1].nodes.some(n => n.content.semanticRole === "chart-geometry")).toBe(true);
+    }
     expect(qa.gates.pptxGeometry.criticalCount).toBe(0);
     expect(qa.gates.visual).toMatchObject({ passed: true, sizeMatch: true });
     expect(qa.gates.visual.minimumSsim).toBeGreaterThan(0.85);

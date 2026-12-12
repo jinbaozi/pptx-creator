@@ -235,6 +235,25 @@ def _clip_component_box(component: dict, size: tuple[int, int]) -> tuple[int, in
     )
 
 
+def _registration(reference, render):
+    """Diagnose a rigid offset on a fixed interior. Never score a shifted image."""
+    w, h = reference.size
+    if min(w, h) < 12 or w * h > 500_000:
+        return None
+    target = reference.crop((2, 2, w - 2, h - 2))
+    def error(dx, dy):
+        crop = render.crop((2 - dx, 2 - dy, w - 2 - dx, h - 2 - dy))
+        return sum(ImageStat.Stat(ImageChops.difference(target, crop)).sum)
+    base = error(0, 0)
+    if not base:
+        return None
+    scores = sorted((error(x, y), x, y) for x in range(-2, 3) for y in range(-2, 3) if x or y)
+    best, dx, dy = scores[0]
+    if best < 0.5 * base and best < 0.8 * scores[1][0]:
+        return {"dx": dx, "dy": dy, "residualRatio": round(best / base, 6)}
+    return None
+
+
 def compare_components(
     source_paths: list[Path],
     render_paths: list[Path],
@@ -279,6 +298,10 @@ def compare_components(
         result = compare_images(source_crop, render_crop, diff_path, tile_size=tile_size, bad_pixel_threshold=bad_pixel_threshold)
         result.update({"id": component["id"], "slideIndex": index, "kind": component.get("kind"), "box": {"x": left, "y": top, "w": right - left, "h": bottom - top}})
         result["passed"] = bool(result.get("sizeMatch") and result.get("ssim") is not None and result["ssim"] >= ssim_threshold and result.get("normalizedMae") is not None and result["normalizedMae"] <= normalized_mae_threshold)
+        if not result["passed"] and component.get("kind") == "group":
+            registration = _registration(source_crop, render_crop)
+            if registration:
+                result["registration"] = registration
         result["ssimThreshold"] = ssim_threshold
         result["normalizedMaeThreshold"] = normalized_mae_threshold
         reports.append(result)

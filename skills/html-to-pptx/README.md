@@ -41,3 +41,9 @@ node scripts/convert.mjs ./input.html ./output --quality-profile replica-strict
 - 仅当 `qa-report.json` 为 `passed`、`final.pptx` 已生成且结构、几何、视觉和可编辑性门禁均通过时交付。存在 `failure-report.json` 时不得宣称成功。
 - LibreOffice 回渲不能替代 PowerPoint 或 WPS 的实机验证；字体和版式敏感交付应在目标应用中复核。
 - `layout-measurements.json`、`qa-report.json` 和 `compatibility-report.json` 会记录 Chromium、Node、Python、LibreOffice、Poppler 与 Pillow 的实际运行版本，便于复现差异。
+
+## 追查导出差异
+
+每次导出候选都在 `evidence/attempt-N/` 留下当次的 `slide-ir.json`。输出目录的同名文件对应最后一次尝试。可在 `qa-report.json` 的 `slideIR` 中核对内容摘要、阶段、节点绑定及缺少的字体，用 `meta.parentSha256` 追溯上一次尝试。摘要按规范化 JSON 计算，直接对缩进后的文件做哈希会得到不同值。
+
+快照保存 CSS 像素坐标、原生对象内容与本地素材索引。导出时仍需本次转换的 Office 对象选项及素材文件，CLI 接受 HTML、目录或协议包。复杂滤镜和裁剪可在局部以 3 倍分辨率采样（288 DPI）。能安全分离的文字单独生成原生文本框，核查时请同时查看局部差异和来源文字审计。

@@ -1452,7 +1452,7 @@ async function collectHtml(inputPath, options, audit) {
 	          verticalAlign: style.verticalAlign,
 	          alignItems: style.alignItems,
           justifyContent: style.justifyContent,
-          letterSpacing: style.letterSpacing === "normal" ? null : pxToPt(style.letterSpacing),
+          letterSpacing: style.letterSpacing === "normal" ? null : parseFloat(style.letterSpacing) * 0.75,
           textTransform: style.textTransform,
 	          textDecorationLine: style.textDecorationLine,
 	          textAlign: style.textAlign,
@@ -1568,8 +1568,10 @@ async function collectHtml(inputPath, options, audit) {
                   tagName,
                   selector: node.id ? `#${node.id}::text(${textIndex + 1})::line(${fragment.index + 1})` : `[data-pptx-id="${id}"]::text(${textIndex + 1})::line(${fragment.index + 1})`,
                   text: fragment.text,
+                  renderedLines: [fragment.text], renderedLineCount: 1,
                   src: null,
                   semantics: {
+                    firstBaselinePt: firstVisibleBaseline(node, style, textRect),
                     semanticParentId: node.getAttribute("data-semantic-parent-id") || generatedSemanticParentId(node)
                   },
                   ...(nodeMeta ? {

@@ -766,8 +766,33 @@ export function suppressDuplicateNestedTextElements(manifest, measurements) {
     const stableParents = textMeasurements.filter(
       (measurement) => !isGeneratedId(measurement.id)
     );
+    // A CSS gap has no textual equivalent. Retain disjoint measured runs
+    // as native siblings in a group when they cover the whole stable label.
+    const grouped = new Set();
+    if (!slide.elements?.some(e => e.type === "group")) {
+      const byId = new Map((slide.elements ?? []).map(e => [e.id, e]));
+      for (const parent of stableParents) {
+        if (!["flex", "inline-flex", "grid"].includes(parent.style?.display)) continue;
+        const owner = byId.get(parent.id);
+        if (owner?.type !== "text" || owner.hyperlink || parent.replica?.hasUnsupportedEffects) continue;
+        const parts = textMeasurements.filter(m => m.semantics?.semanticParentId === owner.id && isGeneratedId(m.id));
+        if (parts.length < 2 || parts.some((m, i) => byId.get(m.id)?.type !== "text" ||
+          m.replica?.hasUnsupportedEffects || !m.px || (i && m.px.x <= parts[i-1].px.x + parts[i-1].px.w))) continue;
+        if (parts.map(normalizedText).join("").replace(/\s/g, "") !== normalizedText(parent).replace(/\s/g, "")) continue;
+        const children = parts.map(m => m.id);
+        const first = slide.elements.indexOf(owner);
+        if (!children.every((id, i) => slide.elements[first + i + 1]?.id === id)) continue;
+        const { id, x, y, w, h, sourceRefs } = owner;
+        slide.elements[first] = { type: "group", id, x, y, w, h, sourceRefs, children };
+        for (const child of children) {
+          grouped.add(child);
+          if (sourceRefs) byId.get(child).sourceRefs ??= sourceRefs;
+        }
+      }
+    }
     const duplicateIds = new Set();
     for (const candidate of textMeasurements.filter((measurement) => isGeneratedId(measurement.id))) {
+      if (grouped.has(candidate.id)) continue;
       const duplicateOf = stableParents.find((parent) =>
         parent.id !== candidate.id
         && (candidate.semantics?.semanticParentId === parent.id
@@ -842,6 +867,10 @@ export async function applyLocalizedFallbacks(
           w: Number(measurement.w),
           h: Number(measurement.h)
         },
+        splitText: measurement.kind === "text" && !measurement.pseudo && !measurement.style?.transform
+          && !measurement.replica?.backdropFilter && !measurement.replica?.unsupportedVisual
+          && (!measurement.replica?.filter || measurement.replica.filter.startsWith("drop-shadow("))
+          && Boolean(slide.elements.find(e => e.id === effect.elementId && e.type === "text" && e.text?.trim())),
         reason: fallbackReason(effect)
       });
     }
@@ -866,7 +895,32 @@ export async function applyLocalizedFallbacks(
           : { x: 0, y: 0 };
         if (!slideBox) fail("E_LOCAL_FALLBACK", `slide ${plan.slideId} has no screenshot geometry`);
         const path = join(assetsDir, `fallback-${String(index + 1).padStart(3, "0")}.png`);
+        // Keep a simple, fully visible label editable. Hit-test its actual
+        // glyph ranges against the clip before hiding only its ink for capture.
+        const hideInk = plan.splitText && await page.evaluate(id => {
+          const selector = '[data-pptx-id="' + CSS.escape(id) + '"]';
+          const matches = document.querySelectorAll(selector);
+          const node = matches[0];
+          if (matches.length !== 1 || node.childElementCount || !node.textContent.trim()) return;
+          const css = getComputedStyle(node);
+          if (css.textShadow !== "none" || css.textDecorationLine !== "none"
+            || parseFloat(css.webkitTextStrokeWidth) || css.maskImage !== "none"
+            || ["::before", "::after"].some(p => !["none", "normal"].includes(getComputedStyle(node, p).content))) return;
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          const rects = [...range.getClientRects()].filter(r => r.height && r.width);
+          if (rects.length !== 1) return;
+          const { left, top, right, bottom } = rects[0];
+          for (const x of [left + 0.5, (left + right) / 2, right - 0.5]) {
+            for (const y of [top + 0.5, (top + bottom) / 2, bottom - 0.5]) {
+              if (document.elementFromPoint(x, y) !== node) return;
+            }
+          }
+          return selector + " { -webkit-text-fill-color: transparent !important }";
+        }, plan.elementId);
+        plan.splitText = Boolean(hideInk);
         await page.screenshot({
+          ...(hideInk && { style: hideInk }),
           path,
           omitBackground: true,
           animations: "disabled",
@@ -890,6 +944,7 @@ export async function applyLocalizedFallbacks(
       0,
       (slide.elements ?? []).findIndex((element) => element.id === plan.elementId)
     );
+    const text = plan.splitText && slide.elements[index];
     const ownedIds = new Set([plan.elementId, `${plan.elementId}-box`]);
     const byId = new Map((slide.elements ?? []).map((element) => [element.id, element]));
     for (const element of slide.elements ?? []) {
@@ -906,7 +961,8 @@ export async function applyLocalizedFallbacks(
     }
     slide.elements = (slide.elements ?? [])
       .filter((element) => !ownedIds.has(element.id));
-    slide.elements.splice(Math.min(index, slide.elements.length), 0, {
+    const position = Math.min(index, slide.elements.length);
+    slide.elements.splice(position, 0, {
       type: "cropped-asset",
       id: `${plan.elementId}-localized-fallback`,
       src: plan.path,
@@ -923,6 +979,11 @@ export async function applyLocalizedFallbacks(
       },
       semanticParentId: plan.ownerElementId
     });
+    if (text) {
+      delete text.style.shadow;
+      text.allowOverlapWith = [...(text.allowOverlapWith ?? []), slide.elements[position].id];
+      slide.elements.splice(position + 1, 0, text);
+    }
     slide.replicaUnsupportedEffects = (slide.replicaUnsupportedEffects ?? [])
       .filter((effect) => effect.elementId !== plan.elementId);
   }
@@ -933,6 +994,7 @@ export async function applyLocalizedFallbacks(
     sourceElementId: plan.elementId,
     path: plan.path,
     dpi: 96 * deviceScaleFactor,
+    textSeparated: plan.splitText,
     sha256: plan.sha256,
     reason: plan.reason,
     fullSlide: false,
@@ -1039,7 +1101,7 @@ function clampGeometry(element, size) {
   return before !== JSON.stringify([element.x, element.y, element.w, element.h]);
 }
 
-export function applyAutomaticRepairs(manifest, checks) {
+export function applyAutomaticRepairs(manifest, checks, components = []) {
   const next = structuredClone(manifest);
   const repairs = [];
   const size = next.deck.size;
@@ -1108,6 +1170,26 @@ export function applyAutomaticRepairs(manifest, checks) {
         kind: "normalize-line-height"
       });
     }
+  }
+  // Only move a complete text layer. The next attempt re-renders the
+  // actual PPTX and scores the original regions, without registration.
+  for (const component of components) {
+    if (component.passed || !component.registration) continue;
+    const slide = next.slides[component.slideIndex];
+    const owner = slide.elements.find(e => e.id === component.id);
+    if (!owner || owner.type !== "group") continue;
+    const children = owner.children.map(id => slide.elements.find(e => e.id === id));
+    if (!children.length || children.some(e => e?.type !== "text" || e.rotate || e.transform)) continue;
+    const { dx, dy, residualRatio } = component.registration;
+    if (!(residualRatio < 0.5) || ![dx, dy].every(v => Number.isInteger(v) && Math.abs(v) <= 2)) continue;
+    const targets = [owner, ...children];
+    if (targets.some(e => e.x + dx / 96 < 0 || e.y + dy / 96 < 0 ||
+      e.x + e.w + dx / 96 > size.width || e.y + e.h + dy / 96 > size.height)) continue;
+    for (const e of targets) {
+      e.x += dx / 96;
+      e.y += dy / 96;
+    }
+    repairs.push({ slideId: slide.id, elementId: owner.id, kind: "align-measured-text-group", dx, dy });
   }
   return { manifest: next, repairs };
 }
@@ -1961,15 +2043,14 @@ export async function runConversion(inputPath, outputPath, options = {}) {
       ? { ...design, name: "Presentation Package", tokens: protocolDesignTokens }
       : design;
     const manifestPath = join(outputDir, "deck.manifest.json");
-    let chartConversions, chartDescendantSuppressions, sourceRoot, sourceHtml;
+    let chartConversions, chartDescendantSuppressions, sourceRoot;
     const converted = await writeManifestFromHtml(
       prepared.browserHtmlPath,
       manifestPath,
       {
         measurements, deferWrite: true,
-        materializeCharts(root, manifest, html) {
+        materializeCharts(root, manifest) {
           sourceRoot = root;
-          sourceHtml = html;
           chartConversions = injectNativeCharts(root, manifest, measurements);
           chartDescendantSuppressions = suppressNativeChartDescendants(root, manifest, measurements);
         },
@@ -2045,7 +2126,7 @@ export async function runConversion(inputPath, outputPath, options = {}) {
     );
     const fallbackCoverage = calculateEditabilityCoverage({ manifest, fallbacks });
     const componentRegions = buildComponentRegions({
-      html: sourceHtml,
+      html: sourceRoot,
       measurements,
       manifest,
       riskOnly: qualityProfile.componentSelection === "risk"
@@ -2199,7 +2280,7 @@ export async function runConversion(inputPath, outputPath, options = {}) {
         break;
       }
       if (attempt >= effectiveOptions.maxRepairAttempts) break;
-      const repaired = applyAutomaticRepairs(manifest, layout.checks);
+      const repaired = applyAutomaticRepairs(manifest, layout.checks, componentVisual?.components);
       attemptRecord.repairs = repaired.repairs;
       if (repaired.repairs.length === 0) break;
       candidate = htmlSnapshot(repaired.manifest, { ...irContext, parent: candidate });

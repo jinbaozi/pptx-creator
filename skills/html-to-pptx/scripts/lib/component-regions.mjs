@@ -12,12 +12,6 @@ function sourceSlides(root) {
   return slides.length > 0 ? [...slides] : [root];
 }
 
-function componentMeasurement(measurements, id, slideIndex) {
-  return (measurements?.elements ?? []).find((element) => element?.id === id && (
-    !Number.isInteger(element.slideIndex) || element.slideIndex === slideIndex
-  ));
-}
-
 function keyMarker(node) {
   const value = String(node?.getAttribute?.("data-pptx-visual-key") ?? "").trim().toLowerCase();
   return ["true", "1", "yes"].includes(value);
@@ -68,14 +62,18 @@ function componentRiskReasons(element, measurement) {
 }
 
 export function buildComponentRegions({ html, measurements, manifest, riskOnly = false } = {}) {
-  const root = parse(String(html ?? ""));
+  const root = html?.querySelectorAll ? html : parse(String(html ?? ""));
   const slides = sourceSlides(root);
-  const byId = new Map((manifest?.slides ?? []).flatMap((slide) => (slide.elements ?? []).map((element) => [element.id, { ...element, slideIndex: manifest.slides.indexOf(slide) }])));
+  const measured = new Map();
+  for (const item of measurements?.elements ?? []) {
+    const key = (Number.isInteger(item.slideIndex) ? item.slideIndex : "*") + "/" + item.id;
+    if (!measured.has(key)) measured.set(key, item);
+  }
+  const lookup = (id, page) => measured.get(page + "/" + id) ?? measured.get("*/" + id);
   const candidates = new Map();
   const add = (id, slideIndex, source, kind, riskReasons = []) => {
     if (!id) return;
-    const measurement = componentMeasurement(measurements, id, slideIndex);
-    const element = byId.get(id);
+    const measurement = lookup(id, slideIndex);
     const box = measurement?.px ?? null;
     if (!box || !(Number(box.w) > 0 && Number(box.h) > 0)) return;
     const reasons = [...new Set(riskReasons)].sort();
@@ -88,7 +86,7 @@ export function buildComponentRegions({ html, measurements, manifest, riskOnly =
     candidates.set(id, {
       id,
       slideIndex,
-      kind: kind ?? element?.type ?? measurement?.kind ?? "component",
+      kind: kind ?? measurement?.kind ?? "component",
       source,
       risk: reasons.length > 0,
       riskReasons: reasons,
@@ -106,10 +104,9 @@ export function buildComponentRegions({ html, measurements, manifest, riskOnly =
       if (id) add(id, slideIndex, keyMarker(node) ? "data-pptx-visual-key" : String(node.tagName ?? "").toLowerCase(), String(node.tagName ?? "").toLowerCase());
     }
   });
-  for (const slide of manifest?.slides ?? []) {
-    const slideIndex = manifest.slides.indexOf(slide);
+  for (const [slideIndex, slide] of (manifest?.slides ?? []).entries()) {
     for (const element of slide.elements ?? []) {
-      const measurement = componentMeasurement(measurements, element?.id, slideIndex);
+      const measurement = lookup(element?.id, slideIndex);
       const reasons = componentRiskReasons(element, measurement);
       if (["text", "table", "chart", "group"].includes(element?.type) || reasons.length > 0) {
         add(element.id, slideIndex, element.type, element.type, reasons);

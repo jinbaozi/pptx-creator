@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { suppressDuplicateNestedTextElements, applyAutomaticRepairs } from "../scripts/convert.mjs";
 import { htmlSnapshot } from "../scripts/parsers/html/slide-ir.mjs";
 import { projectPptx } from "../scripts/renderers/pptx/project.mjs";
 import { snapshot } from "../scripts/core/ir/snapshot.mjs";
@@ -72,4 +73,33 @@ it("binds localized media to the ledger and rejects missing or whole-page fallba
   expect(candidate.ir.slides[0].nodes[0].output).toMatchObject({ mode: "local-raster", fallback: { dpi: 288 } });
   source.slides[0].elements[0] = { ...source.slides[0].elements[0], x: 0, y: 0, w: size.width, h: size.height };
   expect(() => htmlSnapshot(source, opts)).toThrow("whole slide");
+});
+
+it("keeps a CSS gap, applies bounded repairs to all text siblings and refuses mixed or ambiguous groups", () => {
+  const parent = { ...text, id: "p", text: "Q3 营收" };
+  const entries = ["Q3", "营收"].map((value, i) => ({
+    ...text, id: "html-001-00" + i, x: 1 + i, w: 0.5, text: value
+  }));
+  const source = input([parent, ...entries]);
+  const measured = [{ ...parent, style: { display: "flex" } },
+    ...entries.map(e => ({ ...e, semantics: { semanticParentId: "p" }, px: { x: e.x * 96, w: 48 } }))];
+  const m = { elements: measured.map(e => ({ ...e, kind: "text", slideIndex: 0 })) };
+  expect(suppressDuplicateNestedTextElements(source, m)).toEqual([]);
+  expect(source.slides[0].elements[0].type).toBe("group");
+  const registration = { dx: 1, dy: -1, residualRatio: 0.2 };
+  const repair = () => applyAutomaticRepairs(source, [], [{ id: "p", slideIndex: 0, passed: false, registration }]);
+  const fixed = repair();
+  expect(fixed.repairs).toHaveLength(1);
+  for (const [i, e] of fixed.manifest.slides[0].elements.entries()) {
+    expect(e.x - source.slides[0].elements[i].x).toBeCloseTo(1 / 96);
+    expect(e.y - source.slides[0].elements[i].y).toBeCloseTo(-1 / 96);
+  }
+  registration.dx = 3;
+  expect(repair().repairs).toEqual([]);
+  registration.dx = 1;
+  registration.residualRatio = 0.8;
+  expect(repair().repairs).toEqual([]);
+  registration.residualRatio = 0.2;
+  entries[0].type = "shape";
+  expect(repair().repairs).toEqual([]);
 });
