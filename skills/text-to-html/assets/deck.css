@@ -956,3 +956,90 @@ body[data-image-priority="true"] .image-layout,
 .variant-image-wide .image-frame { padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
 .variant-image-wide .caption-card { flex-direction: row; align-items: baseline; justify-content: flex-start; padding: 12px 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
 .variant-image-wide .caption-card h2 { flex-shrink: 0; }
+
+/* The registry lock retains its approved spacing. New plans use the IR canvas grid. */
+.pptx-slide[data-design] {
+  --columns: 12;
+  --gutter: var(--gap);
+  font-variant-numeric: tabular-nums;
+  text-spacing-trim: trim-start;
+  text-autospace: normal;
+  line-break: strict;
+  color: var(--color-text);
+  background: var(--color-bg);
+}
+[data-design][data-grid-columns="24"] { --columns: 24; }
+[data-design][data-composition-spacing="compact"] { --gap: calc(var(--space-small) * 1.5); }
+[data-design] .slide-shell, [data-design].cover-slide main {
+  display: grid;
+  grid-template-columns: repeat(var(--columns), minmax(0, 1fr));
+  column-gap: var(--gutter);
+}
+[data-design] .slide-shell { grid-template-rows: auto minmax(0, 1fr); }
+[data-design] .slide-shell > :is(header, main), [data-design].cover-slide main > * { grid-column: 1 / -1; }
+[data-design].cover-slide main { grid-row: 1 / -1; align-content: center; }
+[data-design] .slide-title { margin: 0; max-width: none; text-wrap: balance; }
+[data-design] .slide-kicker { margin-top: var(--gap); color: var(--color-muted); text-wrap: pretty; }
+[data-design] .slide-body { margin-top: calc(var(--gap) * 2); }
+[data-design] :is(.card, .milestone, .bullet-item) {
+  box-shadow: none;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  padding: 0;
+}
+[data-design] .timeline::before, [data-design] .process-wrap::before { content: none; }
+[data-design] .milestone { align-items: start; text-align: left; gap: var(--gap); }
+[data-design] :is(.milestone-label, .bullet-number, .process-index, .status-label) {
+  width: auto;
+  height: auto;
+  justify-content: start;
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--color-primary);
+}
+[data-design] .bullet-list { align-content: center; gap: 0; }
+[data-design] .bullet-item {
+  grid-template-columns: calc((100% + var(--gutter)) / var(--columns) - var(--gutter)) 1fr;
+  column-gap: var(--gutter);
+  align-items: baseline;
+  padding-block: var(--gap);
+  margin: 0;
+}
+[data-design] .bullet-item + .bullet-item { border-top: 1px solid color-mix(in srgb, var(--color-muted) 30%, transparent); }
+[data-design] .compact-list { list-style: none; padding: 0; }
+[data-design] .metric-card { justify-content: center; gap: var(--gap); }
+[data-design] .metric-label { margin-top: var(--space-small); }
+[data-design] .comparison-card { justify-content: center; }
+[data-design] :is(.comparison-card.is-highlight h2, .closing-action, .quote-attribution) { color: var(--color-primary); }
+[data-design] .quote-card { justify-content: center; align-items: start; text-align: left; }
+[data-design] .image-frame { margin: 0; }
+[data-design] .closing-action { align-items: center; max-width: none; }
+[data-design].closing-slide .slide-body { flex-direction: column; justify-content: center; }
+[data-design] .data-table :is(td,th) { border-right: 0; }
+[data-design] .data-table td { display: table-cell; }
+[data-design="swiss-data"].cover-slide .slide-title { grid-column: 1 / 12; color: var(--color-primary); }
+[data-design="swiss-data"] .statement-panel { justify-items: start; }
+[data-design="restrained-business"] header { border-bottom: 2px solid var(--color-primary); padding-bottom: var(--gap); }
+[data-design="restrained-business"] :is(.comparison-card,.metric-card) + article { border-left: 1px solid var(--color-muted); padding-left: var(--gap); }
+[data-design="editorial-magazine"].cover-slide .slide-title { grid-column: 1 / 11; }
+[data-design="editorial-magazine"].cover-slide .slide-kicker { grid-column: 4 / -1; margin-top: calc(var(--gap) * 2); }
+[data-design="editorial-magazine"] .slide-title { color: var(--color-primary); }
+[data-design="hardware-bento"] :is(.metric-card,.comparison-card,.process-card,.image-frame) {
+  background: var(--color-surface);
+  padding: calc(var(--gap) * 1.5);
+  border-radius: var(--radius-card);
+}
+[data-design="keynote-black"] :is(main,header), [data-design][data-composition-alignment="center"] :is(header,.statement-panel) { text-align: center; }
+[data-design="keynote-black"] .slide-kicker { margin-inline: auto; }
+[data-design="keynote-black"] :is(.fact-line,.metric-value) { justify-content: center; }
+[data-design="keynote-black"] .bullet-item { text-align: left; }
+[data-design="keynote-black"] .bullet-item .fact-line { justify-content: start; }
+body:has([data-design]) .deck-controls { backdrop-filter: none; border-radius: 4px; padding: 2px; bottom: 4px; background: #18202b; }
+@media (max-width: 700px) {
+  body:has([data-design]) .mobile-reader { background: var(--color-bg); overflow-wrap: anywhere; }
+  .mobile-reader-content :is(img,table) { width: 100%; min-width: 0; }
+  .mobile-reader-content table { border-collapse: collapse; table-layout: fixed; font-variant-numeric: tabular-nums; }
+  .mobile-reader-content :is(td,th) { padding: 6px 3px; text-align: start; border-bottom: 1px solid var(--color-muted); }
+}

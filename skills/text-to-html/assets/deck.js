@@ -57,35 +57,72 @@
     for (const slide of slides) layoutConnectors(slide);
   }
 
+  function renderReader(slide) {
+    const authored = slide.hasAttribute("data-design");
+    readerHeading.textContent = slide.querySelector("h1")?.textContent?.trim() || `第 ${activeIndex + 1} 页`;
+    readerContent.replaceChildren();
+    const seen = new Set([readerHeading.textContent]);
+    function paragraph(value) {
+      if (!value || (!authored && seen.has(value))) return;
+      seen.add(value);
+      const p = document.createElement("p");
+      p.textContent = value;
+      readerContent.append(p);
+    }
+    for (const node of slide.querySelectorAll("[data-pptx-kind]")) {
+      const kind = node.dataset.pptxKind;
+      if (authored && kind === "table") {
+        const table = document.createElement("table");
+        for (const row of node.rows) {
+          const tr = table.insertRow();
+          for (const cell of row.cells) {
+            const copy = document.createElement(cell.localName);
+            if (cell.scope) copy.scope = cell.scope;
+            copy.textContent = cell.textContent;
+            tr.append(copy);
+          }
+        }
+        readerContent.append(table);
+      } else if (authored && kind === "image") {
+        const image = new Image();
+        image.src = node.src;
+        image.alt = node.alt;
+        readerContent.append(image);
+      } else if (authored && kind === "chart") {
+        for (const point of JSON.parse(node.dataset.pptxChart).data) {
+          const values = point.series ? Object.entries(point.series).map(([name, v]) => name + " " + v).join("，") : point.value;
+          paragraph(point.label + "　" + values);
+        }
+      } else if (kind === "text") {
+        if (authored && node.closest("table, .native-chart")) continue;
+        if (/(?:-title|-sources|-folio|-number-\d+|-index-\d+|-dot-\d+)$/.test(node.dataset.pptxId)) continue;
+        paragraph(node.textContent?.replace(/\s+/g, " ").trim());
+      }
+    }
+    readerContent.parentElement.scrollTop = 0;
+  }
+
   function goTo(index, updateHash = true) {
     if (slides.length === 0) return;
-    activeIndex = Math.max(0, Math.min(slides.length - 1, Number(index) || 0));
-    for (const [slideIndex, slide] of slides.entries()) {
-      const active = slideIndex === activeIndex;
-      slide.classList.toggle("is-active", active);
-      slide.setAttribute("aria-hidden", active ? "false" : "true");
+    const last = slides[activeIndex];
+    activeIndex = Math.max(0, Math.min(slides.length - 1, Math.trunc(Number(index) || 0)));
+    const active = slides[activeIndex];
+    if (last !== active) {
+      last.classList.remove("is-active");
+      last.setAttribute("aria-hidden", "true");
+    }
+    active.classList.add("is-active");
+    active.setAttribute("aria-hidden", "false");
+    if (last !== active && updateHash && matchMedia("screen and (prefers-reduced-motion: no-preference)").matches) {
+      const focus = active.querySelector("[data-fade]");
+      if (focus) focus.animate([{ opacity: 0.35 }, { opacity: 1 }], {
+        duration: Number(focus.dataset.fade), easing: `cubic-bezier(${focus.dataset.easing})`
+      });
     }
     if (counter) counter.textContent = `${activeIndex + 1} / ${slides.length}`;
     if (previous) previous.disabled = activeIndex === 0;
     if (next) next.disabled = activeIndex === slides.length - 1;
-    if (readerHeading && readerContent) {
-      const activeSlide = slides[activeIndex];
-      readerHeading.textContent = activeSlide.querySelector(".slide-title")?.textContent?.trim()
-        || activeSlide.querySelector("h1")?.textContent?.trim()
-        || `第 ${activeIndex + 1} 页`;
-      readerContent.replaceChildren();
-      const seen = new Set([readerHeading.textContent]);
-      for (const element of activeSlide.querySelectorAll("[data-pptx-kind='text']")) {
-        const id = element.dataset.pptxId ?? "";
-        if (/(?:-title|-sources|-folio|-number-\d+|-index-\d+|-dot-\d+)$/.test(id)) continue;
-        const value = element.textContent?.replace(/\s+/g, " ").trim();
-        if (!value || seen.has(value)) continue;
-        seen.add(value);
-        const paragraph = document.createElement("p");
-        paragraph.textContent = value;
-        readerContent.append(paragraph);
-      }
-    }
+    if (readerHeading && readerContent) renderReader(active);
     if (updateHash) history.replaceState(null, "", `#slide-${activeIndex + 1}`);
     requestAnimationFrame(() => layoutConnectors(slides[activeIndex]));
   }

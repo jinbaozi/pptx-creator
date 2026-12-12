@@ -1,3 +1,4 @@
+import { irRenderer } from "../core/design-system/plan-theme.mjs";
 import { sha256Text } from "./utils.mjs";
 
 const DIVERSITY_RULES = Object.freeze({
@@ -48,7 +49,7 @@ export function compileDesignPolicy(designIntent = {}) {
       spacingClass: densityRule.spacingClass,
       maxTextLines: densityRule.maxTextLines,
       dataMotion: motionRule.dataMotion,
-      runtimeAnimation: motionRule.runtimeAnimation,
+      runtimeAnimation: designIntent.lock?.rendererVersion === irRenderer && motion !== "none",
       tokenOverrides: structuredClone(designIntent.tokenOverrides ?? {})
     },
     hostAdvisory: {
@@ -71,7 +72,7 @@ export function compileDesignPolicy(designIntent = {}) {
       themeId: "rendered",
       compositionDiversity: "rendered",
       informationDensity: "rendered",
-      motionIntensity: "static-delivery-only",
+      motionIntensity: designIntent.lock?.rendererVersion === irRenderer ? "rendered" : "static-delivery-only",
       renderControls: "rendered",
       tokenOverrides: "rendered"
     }

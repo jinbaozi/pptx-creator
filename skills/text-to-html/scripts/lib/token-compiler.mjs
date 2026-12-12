@@ -2,7 +2,17 @@
  * Compiles validated theme tokens into the small, fixed CSS variable surface
  * used by the deck shell. Theme loading performs token safety validation.
  */
-export function compileTokenCss(tokens) {
+export function compileTokenCss(tokens, doc) {
+  const typography = doc?.authored ? Object.entries(doc.ir.theme.styles).map(([tier, style]) => {
+    const families = ["title", "display", "section"].includes(tier) ? "display" : "body";
+    return `.pptx-slide[data-design] [data-type-tier="${tier}"]:not(svg *) {
+  font-family: var(--font-${families});
+  font-size: var(--${tier}-size);
+  font-weight: ${style.weight};
+  letter-spacing: ${style.letterSpacingPx}px;
+  line-height: ${doc.leading[tier]}px;
+}`;
+  }).join("\n") : "";
   return `:root {
   --font-display: ${tokens.fonts.display};
   --font-body: ${tokens.fonts.body};
@@ -29,5 +39,5 @@ export function compileTokenCss(tokens) {
   --radius-pill: ${tokens.radius.pill}px;
   --shadow-card: ${tokens.shadow.card};
 }
-`;
+${typography}`;
 }

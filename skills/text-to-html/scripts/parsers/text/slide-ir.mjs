@@ -7,8 +7,10 @@ import { sha256Text } from "../../lib/utils.mjs";
 const families = stack => [...new Set(stack.split(",").map(f => f.trim().replace(/^["']|["']$/g, "")).filter(Boolean))];
 const planRef = "input-plan";
 
-function typography(tokens, design) {
+function typography(tokens, design, language) {
   const styles = {}, leading = {};
+  // Noto CJK ascenders and descenders exceed the Latin display line box.
+  const minimum = /^(zh|ja|ko)/i.test(language) ? 1.45 : 0;
   for (const [tier, sizePx] of Object.entries(tokens.type)) {
     const heading = ["display", "title", "section"].includes(tier);
     const base = design?.theme.styles[tier];
@@ -17,7 +19,8 @@ function typography(tokens, design) {
       weight: base?.weight ?? (heading ? 700 : 400), color: { token: tier === "label" ? "muted" : "text" },
       letterSpacingPx: base ? base.letterSpacingPx / base.sizePx * sizePx : 0, features: ["tnum"]
     };
-    leading[tier] = base ? Math.ceil(design.lineHeights[tier] * sizePx / base.sizePx) : sizePx * (heading ? 1.1 : 1.35);
+    const ratio = base ? design.lineHeights[tier] / base.sizePx : (heading ? 1.1 : 1.35);
+    leading[tier] = Math.ceil(Math.max(minimum, ratio) * sizePx);
   }
   return { styles, leading };
 }
@@ -28,7 +31,7 @@ function typography(tokens, design) {
 export function planToIR(plan, model, theme, tokens, localized) {
   const authored = plan.designIntent.lock.rendererVersion === irRenderer;
   const { design } = theme;
-  const { styles, leading } = typography(tokens, design);
+  const { styles, leading } = typography(tokens, design, plan.deck.language);
   const { canvasX: x, canvasY: y, gap } = tokens.space;
   const columns = design?.canvas.grid.columns ?? 12;
   const grid = { columns, gap, baseline: design?.canvas.grid.baseline ?? 8, margin: { left: x, right: x, top: y, bottom: y } };
@@ -205,5 +208,5 @@ export function planToIR(plan, model, theme, tokens, localized) {
       writing_style: plan.designIntent.writing_style ?? policy.default, policySha256: digest(policy), planRef: "plan" },
     theme: { id: theme.id, colors: tokens.colors, styles, spaces: tokens.space, radii: tokens.radius, lockSha256: plan.designIntent.lock.tokenSha256 }
   });
-  return freeze({ ...candidate, bindings, sourceIds, authored });
+  return freeze({ ...candidate, bindings, sourceIds, authored, leading });
 }

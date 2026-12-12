@@ -8,6 +8,7 @@ export const RUNTIME_COMPONENT_PATHS = Object.freeze({
   htmlDocument: "scripts/renderers/html/document.mjs",
   snapshot: "scripts/core/ir/snapshot.mjs",
   irValue: "scripts/core/ir/value.mjs",
+  designPolicy: "scripts/lib/design-policy.mjs",
   planTheme: "scripts/core/design-system/plan-theme.mjs",
   compileTheme: "scripts/core/design-system/compile.mjs",
   contrast: "scripts/core/design-system/contrast.mjs",

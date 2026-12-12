@@ -1,0 +1,31 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { examplePlan } from "../helpers.mjs";
+import { buildDesignLock, buildReviewArtifactHashes } from "../../scripts/lib/plan.mjs";
+import { runPipeline } from "../../scripts/run-pipeline.mjs";
+import { runBrowserQa } from "../../scripts/lib/qa.mjs";
+
+test("authored plans preserve evidence off canvas and reject new chrome or unsafe margins", async t => {
+  const { plan } = await examplePlan();
+  const temp = await mkdtemp(join(tmpdir(), "authored-"));
+  t.after(() => rm(temp, { recursive: true, force: true }));
+  const path = join(temp, "fixture.json"), out = join(temp, "deck");
+  plan.slides[1].takeaway = "试点只覆盖一个项目组。";
+  Object.assign(plan.designIntent, { themeId: "editorial-magazine", writing_style: "engineering-spec", tokenOverrides: {} });
+  plan.designIntent.lock = buildDesignLock(plan);
+  for (const a of Object.values(plan.review)) a.artifactHashes = buildReviewArtifactHashes(plan);
+  await writeFile(path, JSON.stringify(plan));
+  const result = await runPipeline(path, out, { maxAttempts: 1 });
+  assert.equal(result.status, "passed");
+  const html = await readFile(join(out, "index.html"), "utf8");
+  assert.match(html, /data-design="editorial-magazine" data-writing-style="engineering-spec" data-grid-columns="12"/);
+  assert.doesNotMatch(html, /slide-footer|eyebrow|cover-meta|folio|slide-decoration/);
+  assert.match(html, /data-source-ids="source-brief"/);
+  assert.ok((await readFile(join(out, "speaker-notes.md"), "utf8")).includes(plan.sources[0].label));
+  await writeFile(join(out, "index.html"), html.replace("<h1 ", '<span class="eyebrow">Label</span><h1 style="transform:translateX(-18px)" '));
+  const qa = await runBrowserQa(out, { viewports: [{ name: "standard", width: 1280, height: 720 }] });
+  for (const code of ["E_GENERATED_CHROME", "E_SAFE_AREA"]) assert.ok(qa.findings.some(f => f.code === code), code);
+});

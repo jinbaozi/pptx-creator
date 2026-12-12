@@ -282,7 +282,7 @@ export async function buildDeck(plan, planPath, outputDir, options = {}) {
   validateVisualScorecard(pendingScorecard);
   await copyFile(join(skillRoot, "assets", "deck.css"), join(resolvedOutput, "assets", "deck.css"));
   await copyFile(join(skillRoot, "assets", "deck.js"), join(resolvedOutput, "assets", "deck.js"));
-  await writeFile(join(resolvedOutput, "assets", "design-tokens.css"), compileTokenCss(tokens), "utf8");
+  await writeFile(join(resolvedOutput, "assets", "design-tokens.css"), compileTokenCss(tokens, doc), "utf8");
   const composition = options.measureComposition
     ? await selectMeasuredComposition({browser:options.browser, timeoutMs:options.timeoutMs, plan:renderPlan, outputDir:resolvedOutput, documentFor})
     : {choices: {}, report:{version:"1.0.0",kind:"measured-composition",status:"not-run",aestheticAssessment:"not-performed",slides:[]}};

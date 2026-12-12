@@ -155,10 +155,14 @@ export function inspectLayout(indices) {
     const componentElements = [...slide.querySelectorAll("[data-pptx-id]")];
     const contentRoots = [...slide.querySelectorAll("[data-qa-content-root]")];
     const footers = [...slide.querySelectorAll("[data-qa-footer]")];
-    if (contentRoots.length !== 1 || footers.length !== 1) {
+    const authored = slide.hasAttribute("data-design");
+    if (authored && slide.querySelector(".eyebrow, .cover-meta, .slide-footer, .folio, .slide-decoration, [data-layout-role='decoration']")) {
+      findings.push({ code: "E_GENERATED_CHROME", message: `${slideId} contains automatic labels or decoration` });
+    }
+    if (contentRoots.length !== 1 || footers.length !== (authored ? 0 : 1) || !slide.querySelector(".slide-shell")) {
       findings.push({
         code: "E_COMPONENT_METADATA",
-        message: `${slideId} must declare exactly one content root and one footer`,
+        message: `${slideId} must declare a shell, one content root and ${authored ? "no" : "one"} footer`,
         details: { contentRootCount: contentRoots.length, footerCount: footers.length }
       });
     }
@@ -213,11 +217,12 @@ export function inspectLayout(indices) {
     const contentRoot = contentRoots[0];
     const footer = footers[0];
     const shell = slide.querySelector(".slide-shell");
-    if (contentRoot && footer && shell) {
+    if (contentRoot && shell) {
       const tolerance = 1.5 * scale;
       const rootRect = contentRoot.getBoundingClientRect();
-      const footerRect = footer.getBoundingClientRect();
       const shellRect = shell.getBoundingClientRect();
+      const footerRect = footer?.getBoundingClientRect() ?? { left: shellRect.left, right: shellRect.right,
+        top: shellRect.bottom, bottom: shellRect.bottom };
       if (rootRect.left < shellRect.left - tolerance || rootRect.top < shellRect.top - tolerance
         || rootRect.right > shellRect.right + tolerance || rootRect.bottom > shellRect.bottom + tolerance) {
         findings.push({ code: "E_SAFE_AREA", message: `${slideId} content root escapes the slide safe area` });
@@ -242,6 +247,10 @@ export function inspectLayout(indices) {
             message: `${element.dataset.pptxId} escapes the declared content safe area`,
             componentId: element.dataset.pptxId
           });
+        }
+        if (authored && (rect.left < shellRect.left - tolerance || rect.right > shellRect.right + tolerance
+          || rect.top < shellRect.top - tolerance || rect.bottom > shellRect.bottom + tolerance)) {
+          findings.push({ code: "E_SAFE_AREA", message: `${element.dataset.pptxId} escapes the design margin`, componentId: element.dataset.pptxId });
         }
         if (!["footer", "decoration"].includes(region)) {
           const width = Math.max(0, Math.min(footerRect.right, rect.right) - Math.max(footerRect.left, rect.left));
@@ -504,7 +513,7 @@ export function inspectLayout(indices) {
       const reader = document.querySelector(".mobile-reader");
       const heading = document.querySelector(".mobile-reader-heading");
       const readerParagraphs = [...document.querySelectorAll(".mobile-reader-content p")];
-      if (!reader || getComputedStyle(reader).display === "none" || !heading?.textContent?.trim() || readerParagraphs.length === 0) {
+      if (!reader || getComputedStyle(reader).display === "none" || !heading?.textContent?.trim() || (readerParagraphs.length === 0 && (!authored || slide.querySelectorAll('[data-pptx-kind="text"]').length > 1))) {
         findings.push({ code: "E_MOBILE_READER", message: "Mobile reading mode is missing active-slide content" });
       } else {
         if (reader.scrollWidth > reader.clientWidth + 1) {

@@ -9,7 +9,8 @@ const value = content => content.paragraphs.map(p => join(p.runs.map(run => run.
 const box = (node, css, body, tag = "article") =>
   `<${tag} class="${css}" data-qa-box ${attrs(node.id, "shape")}>${body}</${tag}>`;
 
-function connectors(slide, lines, canvas) {
+function connectors(slide, lines, canvas, authored) {
+  const marker = authored ? 4 : 10;
   // Static geometry for script-free consumers. The player refreshes anchors after layout.
   const width = canvas.width - canvas.grid.margin.left - canvas.grid.margin.right;
   const y = canvas.height / 2, gap = 42;
@@ -22,7 +23,7 @@ function connectors(slide, lines, canvas) {
       ${attrs(id, "line")} d="${d}" fill="none" stroke="var(--color-primary)" stroke-width="4" vector-effect="non-scaling-stroke" marker-end="url(#arrow-${esc(slide.id)})"></path>`;
   });
   return `<svg class="connector-layer" viewBox="0 0 ${width} ${canvas.height}" preserveAspectRatio="none" aria-hidden="true">
-    <defs><marker id="arrow-${esc(slide.id)}" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--color-primary)"></path></marker></defs>
+    <defs><marker id="arrow-${esc(slide.id)}" viewBox="0 0 10 10" markerWidth="${marker}" markerHeight="${marker}" refX="8" refY="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--color-primary)"></path></marker></defs>
     ${join(paths)}</svg>`;
 }
 
@@ -42,7 +43,9 @@ function renderSlide(doc, slide, layout, variant, order, density) {
     const claim = { factStatus, sourceRefs: refs(node), text: value(node.content) };
     const extra = node === title ? 'data-max-lines="2"' : factStatus ? claimAttrs(claim) : "";
     const meta = { typeTier: node.content.paragraphs[0].runs[0].styleRef, qaRegion };
-    const role = node.role === "metric" ? ' data-layout-role="metric"' : "";
+    const motion = slide.motions.find(m => m.targetRef === node.id);
+    const role = (node.role === "metric" ? ' data-layout-role="metric"' : "") +
+      (motion ? ` data-fade="${motion.durationMs}" data-easing="${motion.easing.bezier.join(",")}"` : "");
     return `<${tag}${css ? ` class="${css}"` : ""}${role} ${attrs(node.id, "text", extra, meta)}>${prefix}${factStatus ? claimText(claim) : esc(claim.text)}</${tag}>`;
   }
   const fact = n => text(n, "p", "fact-line");
@@ -102,7 +105,7 @@ function renderSlide(doc, slide, layout, variant, order, density) {
         box(g, "card metric-card", `<div>${text(metric, "div", "metric-value")}${text(label, "div", "metric-label")}</div>` + text(detail, "p", "metric-detail")))}</div>`;
       case "process": return `<div class="process-wrap"><div class="process-grid" style="--step-count:${groups.length}">${each((g, [index, label, copy]) =>
         box(g, "card process-card", text(index, "span", "process-index") + text(label, "h2") + fact(copy)))}</div>
-        ${connectors(slide, rest.filter(n => n.role === "connector"), ir.canvas)}</div>`;
+        ${connectors(slide, rest.filter(n => n.role === "connector"), ir.canvas, authored)}</div>`;
       case "timeline": return `<div class="timeline" style="--milestone-count:${groups.length}">${each((g, [when, label, copy], i) =>
         box(g, "milestone", (authored ? "" : `<span class="milestone-dot" ${attrs(id + "-milestone-dot-" + (i + 1), "shape")}></span>`) +
           text(when, "div", "milestone-label") + text(label, "h3") + fact(copy)))}</div>`;
