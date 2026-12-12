@@ -1,0 +1,8 @@
+source,revision,pages,seconds,peakSumRSSMiB,cpuSeconds,cpuPct,status,nativeObjects,rasterObjects,ssim,ocrCer,bboxIou,paletteDeltaE2000P95,nativeHighConfidenceTextRecall
+phase1,69f7f69,1,28.888,339.2,34.106,118.1,E_QUALITY_GATE,,,,,,,
+phase1,69f7f69,20,181.202,356.0,182.343,100.6,E_ANALYSIS,,,,,,,
+phase1,69f7f69,50,181.453,459.6,182.938,100.8,E_ANALYSIS,,,,,,,
+i1-before2,d743f0c,1,29.729,334.7,33.82,113.8,E_QUALITY_GATE,10,2,0.90406463,0.15331,0.512874,14.209254,0.8
+i1-final,d795866,1,12.503,315.9,15.163,121.3,passed,10,0,0.97961689,0,0.964531,0,1
+i20-final,d795866,20,25.339,874.4,40.713,160.7,passed,200,0,0.97961689,0,0.964531,0,1
+i50-final,d795866,50,42.566,886.8,68.432,160.8,passed,500,0,0.97961689,0,0.964531,0,1
