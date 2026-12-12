@@ -4,6 +4,9 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from copy import deepcopy
+from functools import partial
 import hashlib
 import io
 import json
@@ -52,6 +55,7 @@ except ImportError:  # pragma: no cover - exercised by doctor/error tests
 import numpy as np
 from layer_recovery import analyze_layers, component_regions, infer_layers, representative_color, rgb_distances
 from font_solver import (
+    _ensure_face_truth,
     apply_typography_tiers,
     build_tier_requirements,
     classify_text_tier,
@@ -109,6 +113,9 @@ class AnalysisError(ValueError):
     def __init__(self, code: str, message: str):
         super().__init__(message)
         self.code = code
+
+    def __reduce__(self):
+        return type(self), (self.code, str(self))
 
 
 @dataclass(frozen=True)
@@ -424,7 +431,7 @@ def language_metadata(
     }
 
 
-def load_source(path: Path) -> Image.Image:
+def load_source(path: Path, *, size_only: bool = False) -> Image.Image | tuple[int, int]:
     if not path.is_file():
         fail("E_INPUT_FORMAT", f"image not found: {path}")
     size = path.stat().st_size
@@ -446,7 +453,7 @@ def load_source(path: Path) -> Image.Image:
                     "E_INPUT_LIMIT",
                     f"image exceeds decoded limit (8192px/side, 16MP): {path}",
                 )
-            return opened.convert("RGB")
+            return opened.size if size_only else opened.convert("RGB")
     except AnalysisError:
         raise
     except Exception as error:
@@ -2731,6 +2738,36 @@ def analyze_slide(
     return slide, ocr, [source_record], slide_runtime
 
 
+def _recognize_page(source, *, size, langs, threshold, provider):
+    image = load_source(source)
+    normalized = image.resize(size, Image.Resampling.LANCZOS)
+    return prepare_recognition(normalized, langs, threshold, provider)
+
+
+def _analyze_page(job, *, root, **options):
+    index, source, prepared = job
+    reference = root / "evidence" / "reference" / f"slide-{index:03d}.png"
+    return analyze_slide(source.resolve(), reference, index, root,
+                         prepared_recognition=deepcopy(prepared), **options)
+
+
+def _ordered_pages(function, items, workers, executor):
+    if workers == 1:
+        yield from map(function, items)
+        return
+    with executor(max_workers=workers) as pool:
+        # Limit queued page payloads. Yield results in input order even if a
+        # later job finishes first. An error aborts the deck before publication.
+        from collections import deque
+        pending = deque()
+        for item in items:
+            pending.append(pool.submit(function, item))
+            if len(pending) >= 2 * workers:
+                yield pending.popleft().result()
+        for future in pending:
+            yield future.result()
+
+
 def build_analysis(args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, Any]]:
     if not args.images:
         fail("E_INPUT_REQUIRED", "at least one image is required")
@@ -2738,8 +2775,9 @@ def build_analysis(args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, 
         fail("E_CONTRACT", "--ocr-threshold must be in [0,1]")
     root = args.package_root.resolve()
     root.mkdir(parents=True, exist_ok=True)
-    loaded = [(path, load_source(path)) for path in args.images]
-    ratios = [image.width / image.height for _, image in loaded]
+    dimensions = [load_source(path, size_only=True) for path in args.images]
+    digests = [sha256(path) for path in args.images]
+    ratios = [width / height for width, height in dimensions]
     if max(ratios) / min(ratios) > 1.01:
         fail(
             "E_PAGE_RATIO_MISMATCH",
@@ -2747,8 +2785,8 @@ def build_analysis(args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, 
         )
     ratio = ratios[0]
     if getattr(args, "source_size", False):
-        target_size = loaded[0][1].size
-        if any(image.size != target_size for _, image in loaded):
+        target_size = dimensions[0]
+        if any(size != target_size for size in dimensions):
             fail("E_PAGE_SIZE_MISMATCH", "--source-size requires identical source dimensions")
         slide_width_in, slide_height_in = (length / 96 for length in target_size)
     else:
@@ -2759,7 +2797,7 @@ def build_analysis(args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, 
         from corrections import load_corrections
         try:
             corrections = load_corrections(args.corrections)
-            source_digests = {sha256(source) for source, _ in loaded}
+            source_digests = set(digests)
             if any(item["sourceSha256"] not in source_digests for item in corrections["corrections"]):
                 fail("E_CORRECTION_SOURCE", "correction source hash does not match any input image")
         except (ValueError, OSError) as error:
@@ -2780,9 +2818,18 @@ def build_analysis(args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, 
             layout_provider = PPStructureProvider(args.layout_model_manifest, args.langs.split("+"))
         except (ValueError, ImportError, RuntimeError, OSError) as error:
             fail("E_LAYOUT_RUNTIME", str(error))
-    prepared_pages = [prepare_recognition(image.resize(target_size, Image.Resampling.LANCZOS), args.langs, args.ocr_threshold, provider) for _, image in loaded]
+    # Cache only raw OCR inside this invocation. Languages, provider, threshold
+    # and canvas are fixed here. Corrections, masks, IDs and plans stay per page.
+    unique = dict(zip(digests, args.images))
+    workers = min(3, os.cpu_count() or 1, max(1, 6_000_000 // max(1, math.prod(target_size))))
+    if provider or layout_provider:
+        workers = 1  # model sessions are not transferable across processes
+    recognize = partial(_recognize_page, size=target_size, langs=args.langs,
+                        threshold=args.ocr_threshold, provider=provider)
+    observations = _ordered_pages(recognize, unique.values(), min(workers, len(unique)), ThreadPoolExecutor)
+    prepared_pages = dict(zip(unique, observations))
     try:
-        font_inventory = discover_font_inventory(required_texts=[line["text"] for prepared in prepared_pages for line in prepared[5]] + [entry["text"] for entry in (corrections or {}).get("corrections", []) if entry.get("text")], preferred_families=[entry["fontFamily"] for entry in (corrections or {}).get("corrections", []) if entry.get("fontFamily")])
+        font_inventory = discover_font_inventory(required_texts=[line["text"] for prepared in prepared_pages.values() for line in prepared[5]] + [entry["text"] for entry in (corrections or {}).get("corrections", []) if entry.get("text")], preferred_families=[entry["fontFamily"] for entry in (corrections or {}).get("corrections", []) if entry.get("fontFamily")])
     except RuntimeError as error:
         fail("E_FONT_RUNTIME", str(error))
     if font_inventory.get("runtime", {}).get("fontTools", {}).get("status") != "available":
@@ -2794,25 +2841,15 @@ def build_analysis(args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, 
     ocr_slides: list[dict[str, Any]] = []
     sources: list[dict[str, Any]] = []
     runtime: dict[str, Any] | None = None
-    for index, (source, _) in enumerate(loaded, 1):
-        normalized = root / "evidence" / "reference" / f"slide-{index:03d}.png"
-        slide, ocr, source_records, slide_runtime = analyze_slide(
-            source.resolve(),
-            normalized,
-            index,
-            root,
-            args.assets_dir.resolve(),
-            args.annotations_dir.resolve(),
-            args.langs,
-            args.ocr_threshold,
-            target_size,
-            runtime=None,
-            provider=provider,
-            corrections=corrections,
-            layout_provider=layout_provider,
-            font_inventory=font_inventory,
-            prepared_recognition=prepared_pages[index-1],
-        )
+    analyze = partial(_analyze_page, root=root, assets_dir=args.assets_dir.resolve(),
+                      annotations_dir=args.annotations_dir.resolve(), langs=args.langs,
+                      threshold=args.ocr_threshold, target_size=target_size,
+                      provider=provider, corrections=corrections, layout_provider=layout_provider,
+                      font_inventory=font_inventory)
+    jobs = ((i, source, prepared_pages[digest]) for i, (source, digest)
+            in enumerate(zip(args.images, digests), 1))
+    results = _ordered_pages(analyze, jobs, min(workers, len(args.images)), ProcessPoolExecutor)
+    for slide, ocr, source_records, slide_runtime in results:
         if runtime is None:
             runtime = dict(slide_runtime)
         elif runtime.get("resolvedLanguages") != slide_runtime.get("resolvedLanguages"):
@@ -2838,6 +2875,17 @@ def build_analysis(args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, 
         slides.append(slide)
         ocr_slides.append(ocr)
         sources.extend(source_records)
+    if workers > 1 and len(slides) > 1:
+        # Worker-local fontTools records must be independently bound to the
+        # same local files before hashing the deck inventory.
+        measured = {ref for slide in slides for obj in slide["objects"]
+                    for ref in obj.get("fontSolver", {}).get("evaluatedFaceIds", [])}
+        try:
+            for face in font_inventory["faces"]:
+                if face["faceId"] in measured:
+                    _ensure_face_truth(font_inventory, face)
+        except RuntimeError as error:
+            fail("E_FONT_RUNTIME", str(error))
     refresh_font_inventory(
         font_inventory,
         [

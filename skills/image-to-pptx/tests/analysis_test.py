@@ -211,5 +211,34 @@ class AnalysisTest(unittest.TestCase):
         self.assertIn(shapes[0]["color"], {"#336699", "#3C6FA2"})
 
 
+
+class OrderedPageTests(unittest.TestCase):
+    def test_pool_keeps_input_order_and_preserves_failure_code(self):
+        from concurrent.futures import ProcessPoolExecutor
+        ordered = analyze_images._ordered_pages
+        self.assertEqual(list(ordered(abs, [-4, 9, -3, -1, 7], 2, ProcessPoolExecutor)), [4, 9, 3, 1, 7])
+        with self.assertRaises(analyze_images.AnalysisError) as caught:
+            list(ordered(analyze_images.load_source, [Path("/nonexistent/deck-page")], 2, ProcessPoolExecutor))
+        self.assertEqual(caught.exception.code, "E_INPUT_FORMAT")
+
+    def test_repeated_pages_keep_independent_evidence(self):
+        temporary, root, result = AnalysisTest().run_analysis([MINIMAL, MINIMAL])
+        self.addCleanup(temporary.cleanup)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        analysis = json.loads((root / "analysis.json").read_text())
+        left, right = analysis["slides"]
+        self.assertNotEqual(left["sourceRef"], right["sourceRef"])
+        self.assertEqual(analysis["sources"][0]["sha256"], analysis["sources"][1]["sha256"])
+        self.assertTrue(set(o["id"] for o in left["objects"]).isdisjoint(o["id"] for o in right["objects"]))
+        faces = {face["faceId"]: face for face in json.loads((root / "reports/font-inventory.json").read_text())["faces"]}
+        for slide in (left, right):
+            for obj in slide["objects"]:
+                if obj["type"] == "text":
+                    font = obj["fontSolver"]["selected"]
+                    face = faces[font["faceId"]]
+                    self.assertEqual(font["actualWeightClass"], face["os2WeightClass"])
+                    self.assertEqual(font["faceDigest"], face["pathDigest"])
+
+
 if __name__ == "__main__":
     unittest.main()
