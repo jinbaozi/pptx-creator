@@ -10,9 +10,8 @@ import {
 import { SLIDE_SIZE } from "./lib/html-to-manifest-core.mjs";
 import {
   auditSettledPage,
-  countConvertibleSlides,
-  withSettledHtmlPage,
-  withTemporarilyVisibleSlide
+  visitSlideLayouts,
+  withSettledHtmlPage
 } from "./lib/html-layout-audit.mjs";
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -33,9 +32,8 @@ async function captureDomSnapshotMetadata(page) {
     const client = await page.context().newCDPSession(page);
     try {
       const snapshot = await client.send("DOMSnapshot.captureSnapshot", {
-        computedStyles: ["opacity", "transform", "transform-origin", "z-index"],
-        includePaintOrder: true,
-        includeDOMRects: true
+        computedStyles: [],
+        includePaintOrder: true
       });
       const strings = Array.isArray(snapshot?.strings) ? snapshot.strings : [];
       const documents = Array.isArray(snapshot?.documents) ? snapshot.documents : [];
@@ -189,7 +187,7 @@ async function collectHtml(inputPath, options, audit) {
     networkEnabled: false,
     totalTimeoutMs: options.totalTimeoutMs
   }, async (page) => {
-    const measureVisibleSlide = async (visibleSlideIndex) => {
+    const measureVisibleSlides = async (visibleSlideIndex) => {
       const domSnapshot = await captureDomSnapshotMetadata(page);
       return page.evaluate(({ measureSelector, replicaMode, visibleSlideIndex, domSnapshot }) => {
       function parseCssColor(value) {
@@ -1500,11 +1498,11 @@ async function collectHtml(inputPath, options, audit) {
         : allSourceSlides;
       const raw = [];
       const rawSlides = [];
-      const sourceContent = [];
+      const sourceContent = [], sourceObjects = [], sourceNotes = [];
       const sourceIds = new WeakMap();
 
-      sourceSlides.forEach((slide) => {
-        const slideIndex = allSourceSlides.indexOf(slide);
+      sourceSlides.forEach((slide, index) => {
+        const slideIndex = visibleSlideIndex ?? index;
         const slideRect = slide.getBoundingClientRect();
         const slideStyle = window.getComputedStyle(slide);
         const slideId = slide.getAttribute("data-slide-id") || slide.id || `slide-${String(slideIndex + 1).padStart(3, "0")}`;
@@ -1715,44 +1713,43 @@ async function collectHtml(inputPath, options, audit) {
           if (kind !== "text") pushInlineTextFragments();
           if (pseudoAfterMeasurement) raw.push(pseudoAfterMeasurement);
         });
+        const selectedSlide = slides[slideIndex] ?? document.body;
+        const rootRect = selectedSlide === slide ? slideRect : selectedSlide.getBoundingClientRect();
+        let textIndex = 0;
+        const walker = document.createTreeWalker(selectedSlide, NodeFilter.SHOW_TEXT);
+        let textNode;
+        while ((textNode = walker.nextNode())) {
+          const parent = textNode.parentElement;
+          if (!parent || parent.closest("script,style,noscript,.speaker-notes,.presenter-notes") || !textNode.textContent.trim()) continue;
+          const style = getComputedStyle(parent);
+          if (style.visibility === "hidden" || style.display === "none" || Number(style.opacity) === 0) continue;
+          const range = document.createRange(); range.selectNodeContents(textNode);
+          const rect = range.getBoundingClientRect();
+          if (!rect.width || !rect.height) continue;
+          let owner = parent;
+          while (owner && !sourceIds.has(owner)) owner = owner.parentElement;
+          const structured = parent.closest("[data-pptx-chart],table,[data-pptx-kind='chart']");
+          let text = textNode.textContent;
+          if (style.textTransform === "uppercase") text = text.toUpperCase();
+          if (style.textTransform === "lowercase") text = text.toLowerCase();
+          sourceContent.push({id:`source-${slideIndex}-${textIndex++}`,slideIndex,ownerId:sourceIds.get(owner) ?? null,
+            structuredOwnerId:sourceIds.get(structured) ?? structured?.getAttribute("data-pptx-id") ?? null,text,
+            box:{x:rect.left-rootRect.left,y:rect.top-rootRect.top,w:rect.width,h:rect.height}});
+        }
+        selectedSlide.querySelectorAll('[data-pptx-kind],table,img').forEach(element=>{
+          const kind=element.getAttribute('data-pptx-kind')??(element.tagName.toLowerCase()==='img'?'image':'table');
+          if(kind==='text'||element.closest('[data-layout-role="decoration"]'))return;
+          const structuredParent=element.parentElement?.closest('[data-pptx-chart],table');
+          if(structuredParent)return;
+          const rect=element.getBoundingClientRect(),style=getComputedStyle(element);
+          if((kind==='line'||kind==='connector'?(!rect.width&&!rect.height):(!rect.width||!rect.height))||style.visibility==='hidden'||Number(style.opacity)===0)return;
+          const id=element.getAttribute('data-pptx-id')??element.id??sourceIds.get(element);
+          const resolvedId=id||sourceIds.get(element);
+          if(!resolvedId)return;
+          sourceObjects.push({id:resolvedId,kind,slideIndex,box:{x:rect.left-rootRect.left,y:rect.top-rootRect.top,w:rect.width,h:rect.height}});
+        });
+        sourceNotes.push({slideIndex,text:selectedSlide.getAttribute("data-notes") ?? selectedSlide.querySelector(".speaker-notes,.presenter-notes")?.textContent ?? ""});
       });
-
-      const selectedSlide = slides[visibleSlideIndex] ?? document.body;
-      const walker = document.createTreeWalker(selectedSlide, NodeFilter.SHOW_TEXT);
-      let textNode;
-      while ((textNode = walker.nextNode())) {
-        const parent = textNode.parentElement;
-        if (!parent || parent.closest("script,style,noscript,.speaker-notes,.presenter-notes") || !textNode.textContent.trim()) continue;
-        const style = getComputedStyle(parent);
-        if (style.visibility === "hidden" || style.display === "none" || Number(style.opacity) === 0) continue;
-        const range = document.createRange(); range.selectNodeContents(textNode);
-        const rect = range.getBoundingClientRect();
-        if (!rect.width || !rect.height) continue;
-        let owner = parent;
-        while (owner && !sourceIds.has(owner)) owner = owner.parentElement;
-        const structured = parent.closest("[data-pptx-chart],table,[data-pptx-kind='chart']");
-        let text = textNode.textContent;
-        if (style.textTransform === "uppercase") text = text.toUpperCase();
-        if (style.textTransform === "lowercase") text = text.toLowerCase();
-        const rootRect = selectedSlide.getBoundingClientRect();
-        sourceContent.push({id:`source-${visibleSlideIndex}-${sourceContent.length}`,slideIndex:visibleSlideIndex,ownerId:sourceIds.get(owner) ?? null,
-          structuredOwnerId:sourceIds.get(structured) ?? structured?.getAttribute("data-pptx-id") ?? null,text,
-          box:{x:rect.left-rootRect.left,y:rect.top-rootRect.top,w:rect.width,h:rect.height}});
-      }
-      const sourceObjects=[...selectedSlide.querySelectorAll('[data-pptx-kind],table,img')].flatMap(element=>{
-        const kind=element.getAttribute('data-pptx-kind')??(element.tagName.toLowerCase()==='img'?'image':'table');
-        if(kind==='text'||element.closest('[data-layout-role="decoration"]'))return [];
-        const structuredParent=element.parentElement?.closest('[data-pptx-chart],table');
-        if(structuredParent)return [];
-        const rect=element.getBoundingClientRect(),style=getComputedStyle(element);
-        if((kind==='line'||kind==='connector'?(!rect.width&&!rect.height):(!rect.width||!rect.height))||style.visibility==='hidden'||Number(style.opacity)===0)return [];
-        const id=element.getAttribute('data-pptx-id')??element.id??sourceIds.get(element);
-        const resolvedId=id||sourceIds.get(element);
-        if(!resolvedId)return [];
-        const rootRect=selectedSlide.getBoundingClientRect();
-        return [{id:resolvedId,kind,slideIndex:visibleSlideIndex,box:{x:rect.left-rootRect.left,y:rect.top-rootRect.top,w:rect.width,h:rect.height}}];
-      });
-      const sourceNotes = [{slideIndex:visibleSlideIndex,text:selectedSlide.getAttribute("data-notes") ?? selectedSlide.querySelector(".speaker-notes,.presenter-notes")?.textContent ?? ""}];
       return { elements: raw, slides: rawSlides, sourceContent, sourceNotes, sourceObjects };
     }, {
       measureSelector: replica ? "*" : selector,
@@ -1763,26 +1760,16 @@ async function collectHtml(inputPath, options, audit) {
     };
 
     const measuredSlides = [];
-    const collect = async index => measuredSlides.push(await measureVisibleSlide(index));
+    const collect = async index => measuredSlides.push(await measureVisibleSlides(index));
     let htmlLayout;
     if (audit) {
       htmlLayout = await auditSettledPage(page, resolvedInput, viewport, options, collect);
     } else {
-      const slideCount = await countConvertibleSlides(page);
-      for (let index = 0; index < slideCount; index += 1) {
-        await withTemporarilyVisibleSlide(page, index, () => collect(index));
-      }
+      await visitSlideLayouts(page, collect);
     }
-    const rawElements = {
-      elements: measuredSlides.flatMap((measurement) => measurement.elements ?? []),
-      slides: measuredSlides.flatMap((measurement) => measurement.slides ?? [])
-    };
-
-    const rawElementList = Array.isArray(rawElements) ? rawElements : rawElements.elements ?? [];
-    const rawSlides = Array.isArray(rawElements) ? [] : rawElements.slides;
-    const elements = rawElementList
-      .filter((element) => element.id && element.kind)
-      .map((element) => ({
+    const elements = measuredSlides.flatMap(item => item.elements)
+      .filter(element => element.id && element.kind)
+      .map(element => ({
         ...element,
         inches: convertMeasurementPxToInches(element.px, viewport, slideSize)
       }));
@@ -1793,7 +1780,7 @@ async function collectHtml(inputPath, options, audit) {
       viewport,
       slideSize,
       elements,
-      slides: rawSlides,
+      slides: measuredSlides.flatMap(item => item.slides),
       sourceContent: measuredSlides.flatMap(item => item.sourceContent ?? []),
       sourceNotes: measuredSlides.flatMap(item => item.sourceNotes ?? []),
       sourceObjects: measuredSlides.flatMap(item => item.sourceObjects ?? []),

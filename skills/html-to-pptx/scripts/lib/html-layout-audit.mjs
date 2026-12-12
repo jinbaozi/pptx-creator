@@ -178,10 +178,56 @@ export async function withSettledHtmlPage(inputPath, options, callback) {
 }
 
 export async function countConvertibleSlides(page) {
-  return page.evaluate(() => {
-    const slides = document.querySelectorAll(".pptx-slide, [data-slide]");
-    return Math.max(1, slides.length);
+  return page.evaluate(() => Math.max(1, document.querySelectorAll(".pptx-slide, [data-slide]").length));
+}
+
+// Only batch ordinary, fully painted pages stacked in a single block flow.
+// Visibility-driven decks, overlays and ambiguous stacking stay on the
+// isolated path. A missing index denotes one read over all visible slides.
+export async function visitSlideLayouts(page, visit) {
+  const count = await page.evaluate(() => {
+    const slides = [...document.querySelectorAll(".pptx-slide, [data-slide]")];
+    const n = slides.length;
+    if (n < 2) return 1;
+    const parent = slides[0].parentElement;
+    if (!parent || parent.children.length !== n || slides.some(slide => slide.parentElement !== parent)) return n;
+    for (let root = parent; root; root = root.parentElement) {
+      const style = getComputedStyle(root);
+      if (root.matches("[id],[data-id],[data-pptx-id]") || style.display !== "block" || style.transform !== "none"
+        || style.overflow !== "visible" || style.position !== "static" || style.columnCount !== "auto"
+        || style.visibility !== "visible" || style.opacity !== "1" || style.writingMode !== "horizontal-tb"
+        || (root !== document.body && root !== document.documentElement && root.parentElement.children.length !== 1)
+        || getComputedStyle(root, "::before").content !== "none" || getComputedStyle(root, "::after").content !== "none") return n;
+    }
+    try {
+      for (const sheet of document.styleSheets) {
+        if ([...sheet.cssRules].some(rule => /@import|@container|:has\(|:hover|\[\s*(?:aria-hidden|style|hidden|data-pptx-audit)|counter|scroll-timeline|view-timeline/i.test(rule.cssText))) return n;
+      }
+    } catch { return n; }
+    const seen = new Set();
+    for (const node of document.querySelectorAll("body *")) {
+      const style = getComputedStyle(node);
+      if (["fixed", "sticky"].includes(style.position) || style.contentVisibility !== "visible"
+        || style.transform !== "none" || style.counterSet !== "none" || style.counterIncrement !== "none"
+        || style.backgroundAttachment.includes("fixed") || node.matches("iframe,object,video,animate,animateTransform")) return n;
+      const id = node.getAttribute("data-pptx-id") || node.getAttribute("data-id") || node.id;
+      if (id && seen.has(id)) return n;
+      if (id) seen.add(id);
+    }
+    for (const [index, slide] of slides.entries()) {
+      const style = getComputedStyle(slide);
+      const rect = slide.getBoundingClientRect();
+      if (rect.x !== 0 || rect.y !== index * 720 || rect.width !== 1280 || rect.height !== 720
+        || slide.matches("[hidden],[aria-hidden=true],[style]") || style.overflow !== "hidden"
+        || style.display !== "block" || style.position !== "relative" || style.visibility !== "visible" || style.opacity !== "1"
+        || style.boxShadow !== "none" || style.outlineStyle !== "none" || style.transform !== "none" || style.filter !== "none") return n;
+    }
+    return 0;
   });
+  if (!count) return visit();
+  for (let index = 0; index < count; index += 1) {
+    await withTemporarilyVisibleSlide(page, index, () => visit(index));
+  }
 }
 
 export async function withTemporarilyVisibleSlide(page, slideIndex, callback) {
@@ -406,13 +452,31 @@ function assignScreenshots(report, screenshotsBySlide) {
   }
 }
 
-async function captureSlideScreenshot(page, slide, index, previewDir, outputDir) {
+async function captureSlideScreenshot(page, slide, index, previewDir, outputDir, stacked) {
   const safeSlideId = String(slide.slideId).replace(/[^A-Za-z0-9._-]/g, "-");
   const name = `slide-${String(index + 1).padStart(3, "0")}-${safeSlideId}.png`;
   const path = join(previewDir, name);
-  const locator = page.locator(".pptx-slide, [data-slide], body:not(:has(.pptx-slide, [data-slide]))").nth(index);
-  await locator.scrollIntoViewIfNeeded();
-  const box = await locator.boundingBox();
+  let box;
+  if (stacked) {
+    // Scrolling to another document tile changes Chromium edge antialiasing.
+    // Paint every screenshot at the same origin as an isolated slide.
+    box = await page.evaluate(i => {
+      const slides = document.querySelectorAll(".pptx-slide, [data-slide]");
+      if (i === 0) {
+        for (const slide of slides) slide.style.setProperty("display", "none", "important");
+      } else slides[i - 1].style.setProperty("display", "none", "important");
+      slides[i].removeAttribute("style");
+      const { x, y, width, height } = slides[i].getBoundingClientRect();
+      return { x, y, width, height };
+    }, index);
+    if (box.x || box.y || box.width !== slide.width || box.height !== slide.height) {
+      throw new Error(`slide ${slide.slideId} geometry changed while capturing evidence`);
+    }
+  } else {
+    const locator = page.locator(".pptx-slide, [data-slide], body:not(:has(.pptx-slide, [data-slide]))").nth(index);
+    await locator.scrollIntoViewIfNeeded();
+    box = await locator.boundingBox();
+  }
   if (!box || box.width <= 0 || box.height <= 0) {
     throw new Error(`slide ${slide.slideId} has no visible screenshot geometry`);
   }
@@ -966,23 +1030,28 @@ async function auditGlobalIdentifiers(page) {
 }
 
 export async function auditSettledPage(page, inputPath, viewport, options, measure) {
-  const slideCount = await countConvertibleSlides(page);
   const perSlide = [];
   const screenshots = new Map();
   const previewDir = options.screenshots !== false && options.outputDir && resolve(options.outputDir, "html-preview");
   if (previewDir) await mkdir(previewDir, { recursive: true });
-  for (let index = 0; index < slideCount; index += 1) {
-    await withTemporarilyVisibleSlide(page, index, async () => {
-      // One activation for the source evidence, layout audit and DOM measurements.
-      await measure?.(index);
-      const result = await auditHtmlPage(page, { ...options, onlySlideIndex: index, includeDuplicateChecks: false });
-      perSlide.push(result);
-      if (previewDir) {
-        const slide = result.slides[0];
-        screenshots.set(slide.slideId, await captureSlideScreenshot(page, slide, index, previewDir, options.outputDir));
+  await visitSlideLayouts(page, async index => {
+    await measure?.(index);
+    const result = await auditHtmlPage(page, { ...options, onlySlideIndex: index, includeDuplicateChecks: false });
+    perSlide.push(result);
+    if (previewDir) {
+      const stacked = index === undefined;
+      try {
+        for (const [offset, slide] of result.slides.entries()) {
+          const path = await captureSlideScreenshot(page, slide, index ?? offset, previewDir, options.outputDir, stacked);
+          screenshots.set(slide.slideId, path);
+        }
+      } finally {
+        if (stacked) await page.evaluate(() => {
+          for (const slide of document.querySelectorAll(".pptx-slide, [data-slide]")) slide.removeAttribute("style");
+        });
       }
-    });
-  }
+    }
+  });
   const result = mergeSlideAuditResults(perSlide);
   result.checks.push(...await auditGlobalIdentifiers(page));
   const criticalCount = result.checks.filter(check => check.severity === "critical").length;
