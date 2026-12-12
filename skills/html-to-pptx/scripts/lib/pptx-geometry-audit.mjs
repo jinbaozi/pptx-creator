@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { dirname, relative, resolve } from "node:path";
-import JSZip from "jszip";
+import { auditGroups } from "./group-audit.mjs";
 import { preflightLayout } from "./check-layout-safety.mjs";
-import { parsePptxObjectTree } from "./pptx-object-tree.mjs";
+import { openPptxAudit } from "./pptx-object-tree.mjs";
 import { EMU_PER_INCH } from "./group-renderer.mjs";
 
 export const PPTX_GEOMETRY_REPORT_VERSION = "0.4.0";
@@ -63,61 +63,6 @@ function expectedLineage(slide) {
   return (slide.elements ?? [])
     .filter((element) => LINEAGE_TYPES.has(element?.type) && typeof element.id === "string" && element.id.length > 0)
     .map((element) => element.id);
-}
-
-function expectedGroups(slide) {
-  return (slide?.elements ?? []).filter((element) => element?.type === "group" && typeof element.id === "string");
-}
-
-function expectedGroupTransform(group) {
-  const toEmu = (value) => Math.round(Number(value) * EMU_PER_INCH);
-  return {
-    off: { x: toEmu(group.x), y: toEmu(group.y) },
-    ext: { cx: toEmu(group.w), cy: toEmu(group.h) },
-    chOff: { x: toEmu(group.x), y: toEmu(group.y) },
-    chExt: { cx: toEmu(group.w), cy: toEmu(group.h) }
-  };
-}
-
-function expectedChildTransform(element) {
-  const x = Number(element?.x);
-  const y = Number(element?.y);
-  const w = Number(element?.w);
-  const h = Number(element?.h);
-  const line = element?.type === "line";
-  return {
-    off: {
-      x: Math.round((line && w < 0 ? x + w : x) * EMU_PER_INCH),
-      y: Math.round((line && h < 0 ? y + h : y) * EMU_PER_INCH)
-    },
-    ext: { cx: Math.round(Math.abs(w) * EMU_PER_INCH), cy: Math.round(Math.abs(h) * EMU_PER_INCH) },
-    flipH: line && w < 0,
-    flipV: line && h < 0
-  };
-}
-
-function childTransformPassed(expected, actual) {
-  return Boolean(actual)
-    && expected.off.x === actual.off?.x
-    && expected.off.y === actual.off?.y
-    && expected.ext.cx === actual.ext?.cx
-    && expected.ext.cy === actual.ext?.cy
-    && expected.flipH === Boolean(actual.flipH)
-    && expected.flipV === Boolean(actual.flipV);
-}
-
-function groupTransformPassed(expected, actual) {
-  if (!actual) return false;
-  return [
-    [expected.off?.x, actual.off?.x],
-    [expected.off?.y, actual.off?.y],
-    [expected.ext?.cx, actual.ext?.cx],
-    [expected.ext?.cy, actual.ext?.cy],
-    [expected.chOff?.x, actual.chOff?.x],
-    [expected.chOff?.y, actual.chOff?.y],
-    [expected.chExt?.cx, actual.chExt?.cx],
-    [expected.chExt?.cy, actual.chExt?.cy]
-  ].every(([left, right]) => Number.isFinite(left) && left === right);
 }
 
 function isCriticalTitle(element) {
@@ -230,8 +175,8 @@ function lineFindings(slide, objectsByName) {
   return findings;
 }
 
-export async function auditPptxGeometry(pptxPath, manifest, options = {}) {
-  const zip = await JSZip.loadAsync(await readFile(resolve(pptxPath)));
+export async function auditPptxGeometry(pptxPath, manifest, options = {}, evidence) {
+  const { zip, tree } = evidence ?? await openPptxAudit(pptxPath);
   const findings = [];
   const slides = [];
   const manifestSlides = manifest?.slides ?? [];
@@ -248,15 +193,8 @@ export async function auditPptxGeometry(pptxPath, manifest, options = {}) {
       findings.push({ slideId: slide.id, elementId: "__slide__", kind: "pptx-object-lineage", severity: "critical", message: `PPTX is missing ${path}.` });
       continue;
     }
-    const tree = parsePptxObjectTree(await file.async("string"));
-    const objects = tree.flat.map((object) => ({
-      ...object,
-      x: Number(object.transform?.off?.x ?? 0),
-      y: Number(object.transform?.off?.y ?? 0),
-      cx: Number(object.transform?.ext?.cx ?? 0),
-      cy: Number(object.transform?.ext?.cy ?? 0)
-    }));
-    const topLevelObjects = tree.topLevel.map((object) => ({
+    const parsed = await tree(path);
+    const objects = parsed.flat.map((object) => ({
       ...object,
       x: Number(object.transform?.off?.x ?? 0),
       y: Number(object.transform?.off?.y ?? 0),
@@ -274,120 +212,8 @@ export async function auditPptxGeometry(pptxPath, manifest, options = {}) {
         message: `PPTX contains generic Office object names (${generic.map((object) => object.name).join(", ")}); every rendered object must retain manifest ID lineage.`
       });
     }
-    const expectedGroupElements = expectedGroups(slide);
-    const actualGroups = topLevelObjects.filter((object) => object.isGroup);
-    const actualGroupsByName = new Map(actualGroups.filter((object) => object.name).map((object) => [object.name, object]));
-    const actualByName = new Map(objects.filter((object) => object.name).map((object) => [object.name, object]));
-    const expectedByName = new Map((slide?.elements ?? []).filter((element) => element?.id).map((element) => [element.id, element]));
-    const slideChildTransformMismatches = [];
-    const nameCounts = new Map();
-    for (const object of objects) {
-      if (object.name) nameCounts.set(object.name, (nameCounts.get(object.name) ?? 0) + 1);
-    }
-    const duplicateObjectNames = [...nameCounts.entries()].filter(([, count]) => count > 1).map(([name]) => name);
-    if (duplicateObjectNames.length > 0) {
-      findings.push({
-        slideId: slide.id,
-        elementId: duplicateObjectNames[0],
-        kind: "pptx-object-name-duplicate",
-        severity: "critical",
-        message: `PPTX contains duplicate object names: ${duplicateObjectNames.join(", ")}.`,
-        duplicateObjectNames
-      });
-    }
-    const expectedGroupNames = new Set(expectedGroupElements.map((group) => group.id));
-    for (const group of expectedGroupElements) {
-      const object = actualGroupsByName.get(group.id) ?? actualByName.get(group.id);
-      const expectedChildren = Array.isArray(group.children) ? [...group.children] : [];
-      const actualChildren = object?.children?.map((child) => child.name).filter(Boolean) ?? [];
-      const childOrderPassed = Boolean(object?.isGroup)
-        && object.parentGroupId === null
-        && actualChildren.join("\u0000") === expectedChildren.join("\u0000");
-      const expectedTransform = expectedGroupTransform(group);
-      const actualTransform = object?.transform ?? null;
-      const transformPassed = Boolean(object?.isGroup) && groupTransformPassed(expectedTransform, actualTransform);
-      const ungroupedChildIds = expectedChildren.filter((childId) => {
-        const child = actualByName.get(childId);
-        return !child || child.parentGroupId !== group.id;
-      });
-      const unexpectedChildIds = actualChildren.filter((childId) => !expectedChildren.includes(childId));
-      const childTransformMismatches = expectedChildren.flatMap((childId) => {
-        const expectedElement = expectedByName.get(childId);
-        const actualElement = actualByName.get(childId);
-        if (!expectedElement || !actualElement) return [{ childId, expected: expectedElement ? expectedChildTransform(expectedElement) : null, actual: actualElement?.transform ?? null }];
-        const expectedTransform = expectedChildTransform(expectedElement);
-        const actualTransform = { ...actualElement.transform, flipH: actualElement.flipH, flipV: actualElement.flipV };
-        return childTransformPassed(expectedTransform, actualTransform) ? [] : [{ childId, expected: expectedTransform, actual: actualTransform }];
-      });
-      if (!childOrderPassed || unexpectedChildIds.length > 0) {
-        findings.push({
-          slideId: slide.id,
-          elementId: group.id,
-          kind: "group-child-order",
-          severity: "critical",
-          message: `PPTX group child order or membership mismatch for ${group.id}.`,
-          expectedChildren,
-          actualChildren,
-          unexpectedChildIds
-        });
-      }
-      if (!transformPassed) {
-        findings.push({
-          slideId: slide.id,
-          elementId: group.id,
-          kind: "group-transform",
-          severity: "critical",
-          message: `PPTX group transform mismatch for ${group.id}.`,
-          expectedTransform,
-          actualTransform
-        });
-      }
-      if (ungroupedChildIds.length > 0) {
-        findings.push({
-          slideId: slide.id,
-          elementId: group.id,
-          kind: "group-ungrouped-child",
-          severity: "critical",
-          message: `PPTX group children are not direct children of ${group.id}.`,
-          ungroupedChildIds
-        });
-      }
-      if (childTransformMismatches.length > 0) {
-        slideChildTransformMismatches.push({ groupId: group.id, mismatches: childTransformMismatches });
-        findings.push({
-          slideId: slide.id,
-          elementId: group.id,
-          kind: "group-child-transform",
-          severity: "critical",
-          message: `PPTX group child transform mismatch for ${group.id}.`,
-          childTransformMismatches
-        });
-      }
-    }
-    const unexpectedGroups = actualGroups.filter((object) => object.name && !expectedGroupNames.has(object.name)).map((object) => object.name);
-    if (unexpectedGroups.length > 0) {
-      findings.push({
-        slideId: slide.id,
-        elementId: unexpectedGroups[0],
-        kind: "group-unexpected",
-        severity: "critical",
-        message: `PPTX contains undeclared top-level groups: ${unexpectedGroups.join(", ")}.`,
-        unexpectedGroups
-      });
-    }
-    const expectedGridCount = expectedGroupElements.filter((group) => group.backgroundKind === "grid" && String(group.role ?? "").toLowerCase() === "background").length;
-    const actualGridCount = actualGroups.filter((object) => expectedGroupElements.some((group) => group.id === object.name && group.backgroundKind === "grid" && String(group.role ?? "").toLowerCase() === "background")).length;
-    if (expectedGridCount > 1 || actualGridCount > 1 || (expectedGridCount > 0 && actualGridCount !== expectedGridCount)) {
-      findings.push({
-        slideId: slide.id,
-        elementId: expectedGroupElements.find((group) => group.backgroundKind === "grid")?.id ?? "__slide__",
-        kind: "group-background",
-        severity: "critical",
-        message: `Explicit grid background count mismatch on ${slide.id}.`,
-        expectedGridCount,
-        actualGridCount
-      });
-    }
+    const groups = auditGroups(slide, parsed);
+    findings.push(...groups.findings);
     for (const object of objects.filter((item) => item.cx < 0 || item.cy < 0)) {
       findings.push({
         slideId: slide.id,
@@ -399,7 +225,8 @@ export async function auditPptxGeometry(pptxPath, manifest, options = {}) {
     }
     const expected = expectedLineage(slide);
     const missing = expected.filter((id) => !byName.has(id));
-    const actualOrder = objects.filter((object) => expected.includes(object.name)).map((object) => object.name);
+    const expectedIds = new Set(expected);
+    const actualOrder = objects.filter((object) => expectedIds.has(object.name)).map((object) => object.name);
     const expectedOrder = expected.filter((id) => byName.has(id));
     if (manifestSlides.length > 0 && missing.length > 0) {
       findings.push({
@@ -439,17 +266,19 @@ export async function auditPptxGeometry(pptxPath, manifest, options = {}) {
       expectedObjectCount: expected.length,
       matchedObjectCount: expected.length - missing.length,
       objectCount: objects.length,
-      expectedGroupCount: expectedGroupElements.length,
-      actualGroupCount: actualGroups.length,
-      backgroundGridTopLevelObjects: actualGridCount,
-      childTransformMismatches: slideChildTransformMismatches
+      expectedGroupCount: groups.expectedGroupCount,
+      actualGroupCount: groups.actualGroupCount,
+      backgroundGridTopLevelObjects: groups.actualGridCount,
+      childTransformMismatches: groups.audits
+        .filter(group => group.childTransformMismatches.length)
+        .map(group => ({ groupId: group.elementId, mismatches: group.childTransformMismatches }))
     });
   }
   if (manifestSlides.length === 0) {
     const named = slides.reduce((sum, slide) => sum + slide.objectCount, 0);
     const customNames = [];
     for (const path of slidePaths) {
-      const objects = parsePptxObjectTree(await zip.file(path).async("string")).flat;
+      const objects = (await tree(path)).flat;
       customNames.push(...objects.map((object) => object.name).filter((name) => name && !GENERIC_OBJECT_NAME.test(name)));
     }
     if (named > 0 && customNames.length === 0) {

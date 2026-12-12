@@ -1,9 +1,6 @@
-import JSZip from 'jszip';
-import { readFile } from 'node:fs/promises';
 import { posix } from 'node:path';
-import { createHash } from 'node:crypto';
 import { expandChartElement, isNativeChartElement } from './chart-renderer.mjs';
-import { parsePptxObjectTree } from './pptx-object-tree.mjs';
+import { openPptxAudit, parsePptxObjectTree } from './pptx-object-tree.mjs';
 const canonical = value => String(value ?? '').replace(/\s+/gu,'');
 
 // SVG backgrounds can contain data labels that are not DOM text. Derive the
@@ -47,14 +44,12 @@ function auditGeometryChart({ id, children }, objects) {
 
 /** Independent browser text inventory -> emitted OOXML. Consume every match
  * once, so splitting paragraphs or repeating a text object cannot inflate it. */
-export async function auditSourceContent({measurements, manifest, pptxPath, sourceRoot}) {
-  const bytes = await readFile(pptxPath);
-  const zip = await JSZip.loadAsync(bytes);
+export async function auditSourceContent({measurements, manifest, pptxPath, sourceRoot}, evidence) {
+  const { zip, tree, sha256 } = evidence ?? await openPptxAudit(pptxPath);
   const charts = geometryCharts(sourceRoot, measurements);
   const slides=[];
   for(const [index,slide] of manifest.slides.entries()) {
-    const xml=await zip.file(`ppt/slides/slide${index+1}.xml`)?.async('string') ?? '';
-    const allObjects=parsePptxObjectTree(xml).flat;
+    const allObjects=(await tree(`ppt/slides/slide${index+1}.xml`)).flat;
     const objects=allObjects.filter(object=>!object.isGroup);
     const available = [], chartPools = new Map();
     const geometry = charts.get(index) ?? [];
@@ -116,6 +111,6 @@ export async function auditSourceContent({measurements, manifest, pptxPath, sour
       sourceObjectCount:owners.length,nativeSourceObjectCount:restoredOwners.length,nativeSourceObjectRetention:owners.length?restoredOwners.length/owners.length:null,
       unmatchedOutput,duplicateOutput,notes,trace,objectTrace,chartAudit,objectInventoryScope:'explicit-semantic-DOM-plus-tables-and-images',passed:chartAudit.every(chart=>chart.passed)&&objectTrace.every(item=>item.status==='represented')&&restored===total&&duplicateOutput.length===0&&notes.passed});
   }
-  return {version:'1.0.0',kind:'source-content-audit',characterUnit:'non-whitespace-unicode-code-point',sourceHtmlSha256:measurements.sourceSha256??null,pptxSha256:createHash('sha256').update(bytes).digest('hex'),
+  return {version:'1.0.0',kind:'source-content-audit',characterUnit:'non-whitespace-unicode-code-point',sourceHtmlSha256:measurements.sourceSha256??null,pptxSha256:sha256,
     status:measurements.sourceContent?'measured':'unavailable',passed:!!measurements.sourceContent&&slides.every(slide=>slide.passed),slides};
 }

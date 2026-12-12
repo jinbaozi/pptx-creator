@@ -1,3 +1,26 @@
+import { readFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import JSZip from "jszip";
+
+// Scope parsed XML to this byte snapshot. Even if a subsequent repair uses the
+// same pathname, the new candidate gets a fresh archive and object index.
+export async function openPptxAudit(path) {
+  const bytes = await readFile(path);
+  const zip = await JSZip.loadAsync(bytes);
+  const trees = new Map();
+  return {
+    zip,
+    sha256: createHash("sha256").update(bytes).digest("hex"),
+    async tree(name) {
+      if (!trees.has(name)) {
+        const xml = await zip.file(name)?.async("string") ?? "";
+        trees.set(name, parsePptxObjectTree(xml));
+      }
+      return trees.get(name);
+    }
+  };
+}
+
 function decodeXml(value) {
   return String(value ?? "")
     .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
@@ -53,15 +76,15 @@ function matchingEnd(xml, start, tag) {
 function directBlocks(xml) {
   const blocks = [];
   const pattern = /<p:(grpSp|sp|pic|graphicFrame|cxnSp)\b[^>]*>/gi;
-  for (const match of String(xml).matchAll(pattern)) {
+  for (let match; (match = pattern.exec(xml));) {
     const tag = match[1];
     const start = match.index;
-    if (blocks.some((block) => start >= block.start && start < block.end)) continue;
     const end = matchingEnd(xml, start, tag);
     if (end < 0) continue;
-    blocks.push({ tag, start, end, block: xml.slice(start, end) });
+    blocks.push({ tag, block: xml.slice(start, end) });
+    pattern.lastIndex = end;
   }
-  return blocks.sort((a, b) => a.start - b.start);
+  return blocks;
 }
 
 function childContent(block) {

@@ -1,3 +1,5 @@
+import { semanticKeys } from "./semantic-keys.mjs";
+
 export function expandDiagramElement(element) {
   if (element?.projectedChildren) return element.projectedChildren;
   if (element.kind === "layeredArchitecture" || element.kind === "capabilityStack" || element.kind === "compilerPipeline") {
@@ -10,36 +12,6 @@ export function expandDiagramElement(element) {
     return expandMatrixMap(element);
   }
   throw new Error(`unsupported diagram kind: ${element.kind}`);
-}
-
-function normalizeSemanticKey(value) {
-  return String(value ?? "")
-    .normalize("NFKC")
-    .trim()
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, "-")
-    .replace(/^-+|-+$/g, "");
-}
-
-function semanticBase(value, fallback) {
-  const candidates = value && typeof value === "object"
-    ? [value.id, value.name, value.label]
-    : [value];
-  for (const candidate of candidates) {
-    const normalized = normalizeSemanticKey(candidate);
-    if (normalized) return normalized;
-  }
-  return fallback;
-}
-
-function semanticKeys(values, fallbackRole) {
-  const occurrences = new Map();
-  return values.map((value, index) => {
-    const base = semanticBase(value, `${fallbackRole}__position-${index + 1}`);
-    const occurrence = (occurrences.get(base) ?? 0) + 1;
-    occurrences.set(base, occurrence);
-    return occurrence === 1 ? base : `${base}__occurrence-${occurrence}`;
-  });
 }
 
 function diagramChildId(parent, semanticPath) {

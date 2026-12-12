@@ -51,6 +51,7 @@ import {
   preflightFonts
 } from "./lib/font-preflight.mjs";
 import { materializeTextFonts } from "./lib/text-fit.mjs";
+import { openPptxAudit } from "./lib/pptx-object-tree.mjs";
 import { auditPptxGeometry } from "./lib/pptx-geometry-audit.mjs";
 import { auditStructureFidelity } from "./lib/structure-fidelity.mjs";
 import { reconcileExplicitGroups } from "./lib/html-to-manifest-core.mjs";
@@ -2178,11 +2179,12 @@ export async function runConversion(inputPath, outputPath, options = {}) {
         { code: "E_PPTX_RENDER", timeout: 240_000 }
       );
       const renderSummary = JSON.parse(rendered.stdout);
+      const pptxEvidence = await openPptxAudit(candidatePath);
       const geometry = await auditPptxGeometry(candidatePath, manifest, {
         manifestPath, fontCatalog, designTokens: effectiveDesign.tokens,
         requireOrder: true,
         baseDir: outputDir
-      });
+      }, pptxEvidence);
       await writeFile(
         join(attemptDir, "pptx-geometry-report.json"),
         `${JSON.stringify(geometry, null, 2)}\n`,
@@ -2192,13 +2194,13 @@ export async function runConversion(inputPath, outputPath, options = {}) {
         manifest,
         manifestPath,
         pptxPath: candidatePath
-      });
+      }, pptxEvidence);
       await writeFile(
         join(attemptDir, "structure-fidelity-report.json"),
         `${JSON.stringify(structureFidelity, null, 2)}\n`,
         "utf8"
       );
-      const sourceContent = await auditSourceContent({ measurements, manifest, pptxPath: candidatePath, sourceRoot });
+      const sourceContent = await auditSourceContent({ measurements, manifest, pptxPath: candidatePath, sourceRoot }, pptxEvidence);
       await writeFile(join(attemptDir, "source-content-audit.json"), JSON.stringify(sourceContent,null,2)+"\n");
       const renderDir = join(attemptDir, "render");
       const preview = await renderPreview(candidatePath, renderDir);
