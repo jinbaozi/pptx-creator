@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from PIL import features
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFont
 
 try:  # The requirements file pins this dependency in production.
     from fontTools.ttLib import TTFont
@@ -501,6 +501,7 @@ def _face_for(inventory: dict[str, Any], family: str, weight: int, text: str) ->
         key=lambda face: (
             len(wanted - inventory.get("_coverage", {}).get(face["faceId"], set())),
             abs(int(face.get("weight", 400)) - weight),
+            any(word in face.get("subfamily", "").casefold() for word in ("italic", "oblique")),
             face.get("subfamily", "").casefold(),
             face.get("faceId", ""),
         ),
@@ -523,6 +524,14 @@ def classify_text_tier(line: dict[str, Any], page_height: int) -> tuple[str, str
         "badge": "Badge",
         "label": "Badge",
     }
+    # OCR often assigns the enclosing paragraph role to individual callouts.
+    # Distinguish prominent caps and footer labels before sharing one font.
+    text = str(line.get("text", ""))
+    if len(text) >= 4 and text.isupper():
+        if role in ("body", "text") and any(c.isdigit() for c in text):
+            return "Card Title", "uppercase-numeric-callout"
+        if role == "caption" and line.get("pixelBox", {}).get("y", 0) >= page_height * 0.8:
+            return "Footnote", "uppercase-footer"
     if role in direct:
         return direct[role], f"role:{role}"
     height = max(1.0, float(line.get("pixelBox", {}).get("h", 1)))
@@ -623,8 +632,8 @@ def _wrap_text(lines: list[str], font: ImageFont.FreeTypeFont, spacing_px: float
     wrapped: list[str] = []
     limit = max(1.0, float(max_width_px))
     for source in lines:
-        if source == "":
-            wrapped.append("")
+        if not source or font.getlength(source) + (len(source) - 1) * spacing_px <= limit:
+            wrapped.append(source)
             continue
         current = ""
         for character in source:
@@ -733,54 +742,102 @@ def _render_font_mask(
     }
 
 
-def _binary_pixels(image: Image.Image, size: tuple[int, int]) -> list[int]:
-    resized = image.resize(size, Image.Resampling.BILINEAR)
-    return [255 if value >= 96 else 0 for value in resized.getdata()]
-
-
-def _ssim(left: list[int], right: list[int]) -> float:
-    if not left or len(left) != len(right):
-        return 0.0
-    mean_left = statistics.fmean(left)
-    mean_right = statistics.fmean(right)
-    var_left = statistics.fmean((value - mean_left) ** 2 for value in left)
-    var_right = statistics.fmean((value - mean_right) ** 2 for value in right)
-    covariance = statistics.fmean((a - mean_left) * (b - mean_right) for a, b in zip(left, right))
+def _ink_overlap(rendered, ink):
+    """Binary masks allow exact population moments from three pixel counts."""
+    mask = rendered.crop(rendered.getbbox()).resize(ink.size, Image.Resampling.BILINEAR).point([0] * 96 + [255] * 160)
+    n = ink.width * ink.height
+    left = mask.histogram()[255]
+    right = ink.histogram()[255]
+    both = ImageChops.darker(mask, ink).histogram()[255]
+    iou = both / max(1, left + right - both)
+    a, b = 255 * left / n, 255 * right / n
+    covariance = 255 ** 2 * both / n - a * b
+    variance = a * (255 - a) + b * (255 - b)
     c1, c2 = 6.5025, 58.5225
-    denominator = (mean_left**2 + mean_right**2 + c1) * (var_left + var_right + c2)
-    if denominator == 0:
-        return 1.0 if left == right else 0.0
-    return max(0.0, min(1.0, ((2 * mean_left * mean_right + c1) * (2 * covariance + c2)) / denominator))
+    ssim = ((2 * a * b + c1) * (2 * covariance + c2)) / ((a * a + b * b + c1) * (variance + c2))
+    return round(iou, 6), round(max(0, min(1, ssim)), 6)
 
 
 def font_candidate_score(metrics: dict[str, float]) -> float:
     """Return a higher-is-better score used by both solver and tests."""
 
-    return round(
+    score = (
         0.30 * float(metrics.get("inkBboxIou", 0.0))
         + 0.30 * float(metrics.get("localSsim", 0.0))
         + 0.12 * max(0.0, 1.0 - float(metrics.get("widthError", 1.0)))
         + 0.10 * max(0.0, 1.0 - float(metrics.get("heightError", 1.0)))
         + 0.06 * max(0.0, 1.0 - float(metrics.get("baselineError", 1.0)))
         + 0.06 * float(metrics.get("lineCountConsistency", 0.0))
-        + 0.06 * float(metrics.get("ocrContentConsistency", 0.0)),
-        6,
+        + 0.06 * float(metrics.get("ocrContentConsistency", 0.0))
     )
+    # Shape similarity is measured on normalized masks. Discount a horizontal
+    # scale error explicitly so narrower lookalikes cannot displace a true fit.
+    return round(score / (1 + 2 * metrics.get("widthError", 0.0)), 6)
 
 
-def _render_box_from_metrics(image: Image.Image, target_box: dict[str, Any], render_metrics: dict[str, Any]) -> dict[str, int]:
-    width = max(float(target_box["w"]), float(render_metrics.get("width", target_box["w"])) + 4.0)
-    height = max(float(target_box["h"]), float(render_metrics.get("height", target_box["h"])) + 4.0)
-    x = max(0.0, float(target_box["x"]) - max(0.0, (width - float(target_box["w"])) / 2.0))
-    y = max(0.0, float(target_box["y"]) - max(0.0, (height - float(target_box["h"])) / 2.0))
-    x = min(x, max(0.0, image.width - width))
-    y = min(y, max(0.0, image.height - height))
-    return {
-        "x": round(x),
-        "y": round(y),
-        "w": round(min(width, image.width - x)),
-        "h": round(min(height, image.height - y)),
-    }
+def _render_box_from_metrics(image, target_box, render_metrics, align="left"):
+    """Enlarge around the measured anchor, reducing padding at slide edges."""
+    anchor = {"right": 1, "center": 0.5}.get(align, 0)
+    x = target_box["x"] + anchor * target_box["w"]
+    available = x if anchor == 1 else image.width - x
+    if anchor == 0.5:
+        available = 2 * min(x, available)
+    width = min(available, max(target_box["w"], render_metrics["width"] + 4))
+    if anchor == 0.5 and (width - target_box["w"]) % 2:
+        width -= 1
+    height = min(image.height, max(target_box["h"], math.ceil(render_metrics["height"] + 4)))
+    y = target_box["y"] - (height - target_box["h"]) / 2
+    return {"x": round(x - anchor * width), "y": round(max(0, min(y, image.height - height))),
+            "w": round(width), "h": round(height)}
+
+
+def _ink_spacing(style, face, text, box, source_top):
+    """Translate the observed ink top to an explicit first-line pitch in points."""
+    if style["lineCount"] != 1:
+        return
+    size = style["fontSizePt"]
+    font = ImageFont.truetype(face["pathEvidence"], round(size * PT_TO_PX), index=face.get("faceIndex", 0))
+    baseline = source_top - font.getbbox(text, anchor="ls")[1]
+    pitch = (baseline + 0.75 - box["y"]) / PT_TO_PX + size * 0.2
+    if pitch > 0:
+        style.update(valign="top", lineSpacingPt=round(pitch, 4), wrap=False)
+
+
+def _ink_trials(inventory, families, text, weights, bbox, target_width, complex_run):
+    """Estimate the local type size from shaped advances and observed ink."""
+    width, height = bbox[2] - bbox[0], bbox[3] - bbox[1]
+    face = _face_for(inventory, families[0], weights[0], text)
+    sample = ImageFont.truetype(face["pathEvidence"], 48, index=face.get("faceIndex", 0))
+    line = max(text.splitlines() or [text], key=len)
+    size_px = min(96, max(8, round(48 * width / max(1, sample.getlength(line)))))
+    glyphs = sample.getbbox(line)
+    from_height = min(96, max(8, round(48 * height / max(1, glyphs[3] - glyphs[1]))))
+    # Padded OCR boxes include ascender/descender whitespace. Match the ink
+    # itself and allow for collapsed spaces between words in the OCR string.
+    px = min(range(max(8, from_height - 3), min(96, from_height + 3) + 1),
+             key=lambda n: (abs(sample.font_variant(size=n).getmask(line).size[1] - height), abs(n - size_px)))
+    natural = sample.font_variant(size=px).getlength(line)
+    tracking = max(-0.75, min(1.5, (width - natural) / max(1, len(line) - 1) / PT_TO_PX))
+    tracking = round(tracking, 3) if abs(tracking) > 0.15 else 0
+    wide = round(1 + max(16, width * 0.05) / target_width, 4)
+    low, high = (-0.4, 0.4)
+    if tracking < 0:
+        low, high = high, tracking
+    elif tracking > 0:
+        high = tracking
+    if complex_run:
+        low = high = tracking = 0
+    # Bound face evaluations by testing four measured layout hypotheses
+    # instead of the Cartesian product of all size, weight and tracking axes.
+    return [
+        (n / PT_TO_PX, weight, spacing, round(n * pitch / PT_TO_PX, 2), wide)
+        for n, weight, spacing, pitch in (
+            (size_px, weights[0], 0.0, 1.1),
+            (max(8, size_px - 1), weights[1], low, 1.0),
+            (min(96, size_px + 1), weights[2], high, 1.15),
+            (px, weights[0], tracking, 1.2),
+        )
+    ]
 
 
 def solve_text_style(
@@ -815,14 +872,9 @@ def solve_text_style(
     uppercase = bool(letters) and sum(character.isupper() for character in letters) / len(letters) >= 0.85
     requested_weights = [700, 500, 400] if uppercase or len(text) <= 4 else [400, 500, 700]
     requested_weights = requested_weights[:FONT_WEIGHT_CAP]
-    base_size = max(6.0, min(72.0, target_height * 0.75))
-    size_values = sorted({round(max(6.0, min(72.0, base_size * factor)), 2) for factor in (0.80, 0.90, 1.00, 1.10, 1.20)})[:FONT_SIZE_CAP]
     complex_run = any(0x0600 <= ord(char) <= 0x0DFF or char in "\u200c\u200d" for char in text)
     if complex_run and not features.check("raqm"):
         raise RuntimeError("RAQM/HarfBuzz is required to shape this complex text run")
-    spacing_values = [0.0] if complex_run else [-0.4, 0.0, 0.4][:FONT_SPACING_CAP]
-    line_height_scales = [1.00, 1.15, 1.30, 1.50][:FONT_LINE_HEIGHT_CAP]
-    width_scales = [0.80, 1.00, 1.20, 1.40][:FONT_WIDTH_CAP]
     families = list(inventory.get("candidateFamilies", []))[:FONT_FAMILY_CAP]
     if not families:
         raise RuntimeError("font inventory has no candidate families")
@@ -854,7 +906,7 @@ def solve_text_style(
             "w": layout["textBoxWidthPx"],
             "h": max(1, int(round(max(float(target_box["h"]), reuse_line_count * reuse_line_height * PT_TO_PX + 8.0)))),
         }
-        render_box = _render_box_from_metrics(image, reuse_box, {"width": reuse_box["w"], "height": reuse_box["h"]})
+        render_box = _render_box_from_metrics(image, target_box, {"width": reuse_box["w"], "height": reuse_box["h"]}, alignment)
         style = {
             "fontFamily": selected["family"],
             "fontSizePt": selected["fontSizePt"],
@@ -869,6 +921,7 @@ def solve_text_style(
             "wrap": True,
             "align": alignment,
         }
+        _ink_spacing(style, face, text, render_box, target_box["y"] + target_bbox[1])
         evidence = {
             "version": SOLVER_VERSION,
             "metricVersion": METRIC_VERSION,
@@ -928,48 +981,16 @@ def solve_text_style(
             f"requiredFamilies={len(families)} available={max(0, available)}"
         )
     line_budget = min(line_budget, available)
-    # Use explicit five-dimensional tuples rather than a cartesian product.
-    # Every family is measured in each tuple's first pass.
-    layout_tuples = [
-        (min(2, len(size_values) - 1), 0, 0, 0, min(1, len(width_scales) - 1)),
-        (0, min(1, len(requested_weights) - 1), min(1, len(spacing_values) - 1), min(1, len(line_height_scales) - 1), 0),
-        (len(size_values) - 1, min(2, len(requested_weights) - 1), min(2, len(spacing_values) - 1), min(2, len(line_height_scales) - 1), min(2, len(width_scales) - 1)),
-        (min(1, len(size_values) - 1), 0, min(2, len(spacing_values) - 1), min(3, len(line_height_scales) - 1), min(3, len(width_scales) - 1)),
-    ][:FONT_LAYOUT_TUPLE_CAP]
-    layout_tuples = list(dict.fromkeys(layout_tuples))
-    combinations: list[tuple[int, int, int, int, int, int]] = []
-    seen_combinations: set[tuple[int, int, int, int, int, int]] = set()
-    for size_index, weight_index, spacing_index, line_height_index, width_index in layout_tuples:
-        for family_index in range(len(families)):
-            combination = (
-                family_index,
-                size_index,
-                weight_index,
-                spacing_index,
-                line_height_index,
-                width_index,
-            )
-            if combination in seen_combinations:
-                continue
-            seen_combinations.add(combination)
-            combinations.append(combination)
-            if len(combinations) >= line_budget:
-                break
-        if len(combinations) >= line_budget:
-            break
+    trials = _ink_trials(inventory, families, text, requested_weights, target_bbox, target_width, complex_run)
+    combinations = [(i, trial) for trial in trials for i in range(len(families))][:line_budget]
     candidates: list[dict[str, Any]] = []
     attempted = 0
     deferred = 0
-    target_pixels = _binary_pixels(target_mask, target_mask.size)
+    ink = target_mask.crop(target_bbox)
     requirement = (tier_requirements or {}).get(tier, {})
     coverage_text = str(requirement.get("requiredText") or text)
-    for family_index, size_index, weight_index, spacing_index, line_height_index, width_index in combinations:
+    for family_index, (size, requested_weight, spacing, line_height_pt, width_scale) in combinations:
         family = families[family_index]
-        size = float(size_values[size_index])
-        requested_weight = int(requested_weights[weight_index])
-        spacing = float(spacing_values[spacing_index])
-        line_height_pt = round(size * float(line_height_scales[line_height_index]), 2)
-        width_scale = float(width_scales[width_index])
         box_width_px = max(1, int(round(float(target_box["w"]) * width_scale)))
         face = _face_for(inventory, family, requested_weight, coverage_text)
         if face is None:
@@ -993,14 +1014,11 @@ def solve_text_style(
         except (OSError, ValueError) as error:
             deferred += 1
             continue
-        resized = _binary_pixels(rendered, target_mask.size)
-        intersection = sum(1 for left, right in zip(resized, target_pixels) if left and right)
-        union = sum(1 for left, right in zip(resized, target_pixels) if left or right)
-        iou = intersection / union if union else 0.0
+        iou, similarity = _ink_overlap(rendered, ink)
         actual_weight = int(face["os2WeightClass"])
         metrics = {
             "inkBboxIou": round(iou, 6),
-            "localSsim": round(_ssim(resized, target_pixels), 6),
+            "localSsim": similarity,
             "widthError": round(abs(render_metrics["width"] - max(1, target_bbox[2] - target_bbox[0])) / target_width, 6),
             "heightError": round(abs(render_metrics["height"] - max(1, target_bbox[3] - target_bbox[1])) / target_height, 6),
             "baselineError": round(abs(render_metrics["baseline"] - target_height * 0.8) / target_height, 6),
@@ -1011,10 +1029,7 @@ def solve_text_style(
         candidates.append(
             {
                 "familyIndex": family_index,
-                "sizeIndex": size_index,
-                "weightIndex": weight_index,
-                "spacingIndex": spacing_index,
-            "family": face["family"],
+                "family": face["family"],
                 "selectionFamily": face.get("selectionFamily", family),
                 "actualFamily": face.get("actualFamily", face["family"]),
                 "faceId": face["faceId"],
@@ -1022,14 +1037,14 @@ def solve_text_style(
                 "fontSizePt": size,
                 "requestedWeight": requested_weight,
                 "weight": actual_weight,
-            "actualWeightClass": actual_weight,
-            "charSpacingPt": spacing,
+                "actualWeightClass": actual_weight,
+                "charSpacingPt": spacing,
                 "lineHeightPt": line_height_pt,
                 "textBoxWidthScale": width_scale,
                 "textBoxWidthPx": box_width_px,
                 "missingGlyphs": [],
-            "metrics": metrics,
-                "score": round(font_candidate_score(metrics), 6),
+                "metrics": metrics,
+                "score": font_candidate_score(metrics),
                 "renderMetrics": render_metrics,
             }
         )
@@ -1038,7 +1053,7 @@ def solve_text_style(
             f"no local font candidate covers OCR text {text!r}; "
             f"evaluated={attempted} deferred={deferred} tier={tier}"
         )
-    selected = max(candidates, key=lambda candidate: (candidate["score"], -candidate["familyIndex"], -candidate["sizeIndex"], -candidate["weightIndex"], -candidate["spacingIndex"]))
+    selected = max(candidates, key=lambda candidate: (candidate["score"], -candidate["familyIndex"]))
     render_metrics = selected["renderMetrics"]
     rendered_line_count = int(render_metrics.get("renderedLineCount", render_metrics.get("lineCount", 1)))
     line_breaks = [str(value) for value in render_metrics.get("lineBreaks", [])]
@@ -1057,7 +1072,7 @@ def solve_text_style(
     render_box = _render_box_from_metrics(
         image,
         target_box,
-        {"width": layout["textBoxWidthPx"], "height": layout_height},
+        {"width": layout["textBoxWidthPx"], "height": layout_height}, alignment,
     )
     if tier not in tier_representatives:
         tier_representatives[tier] = dict(selected)
@@ -1076,7 +1091,9 @@ def solve_text_style(
         "wrap": True,
         "align": alignment,
     }
-    total_combinations = len(families) * len(size_values) * len(requested_weights) * len(spacing_values) * len(line_height_scales) * len(width_scales)
+    chosen_face = next(face for face in inventory["faces"] if face["faceId"] == selected["faceId"])
+    _ink_spacing(style, chosen_face, text, render_box, target_box["y"] + target_bbox[1])
+    total_combinations = len(families) * math.prod(len(set(axis)) for axis in zip(*trials))
     evaluated_families = sorted({candidate["family"] for candidate in candidates}, key=str.casefold)
     evaluated_face_ids = sorted({candidate["faceId"] for candidate in candidates})
     if total_combinations > len(combinations):
@@ -1140,6 +1157,38 @@ def solve_text_style(
         "deferredReason": deferred_reason,
     }
     return style, render_box, evidence, tier
+
+
+def _record_ink_offsets(member, face):
+    """Keep only offsets supported by the selected face and source ink."""
+    style, text = member["style"], member["text"]
+    metadata = member.setdefault("metadata", {})
+    metadata.pop("inkOriginOffsetPx", None)
+    metadata.pop("unKernedPairs", None)
+    metadata.pop("wordSpacingPt", None)
+    if style.get("lineCount") != 1:
+        return
+    font = ImageFont.truetype(face["pathEvidence"], round(style["fontSizePt"] * PT_TO_PX), index=face.get("faceIndex", 0))
+    ink = font.getmask(text).getbbox()
+    if ink and style.get("align") == "left":
+        metadata["inkOriginOffsetPx"] = ink[0]
+    # OCR may collapse wider word gaps. If the entire shortfall is explained
+    # by one extra advance per gap, preserve the recognized text verbatim.
+    gaps = text.count(" ")
+    if ink and gaps > 1 and text.isascii() and "  " not in text and style.get("charSpacingPt", 0) > 0:
+        extra = (member["pixelBox"]["w"] - (ink[2] - ink[0])) / gaps
+        if math.isclose(extra, font.getlength(" "), rel_tol=0.15):
+            metadata["wordSpacingPt"] = round(extra / PT_TO_PX, 4)
+    if not (ink and text.isascii() and text.isupper() and not style.get("charSpacingPt") and features.check("raqm")):
+        return
+    plain = font.getmask(text, features=["-kern"]).getbbox()
+    width = member["pixelBox"]["w"]
+    if plain and abs(plain[2] - plain[0] - width) <= abs(ink[2] - ink[0] - width):
+        advances = [font.getlength(char) for char in text]
+        pairs = [i for i in range(len(text) - 1)
+                 if font.getlength(text[i:i + 2]) < advances[i] + advances[i + 1] - 1]
+        if pairs:
+            metadata["unKernedPairs"] = pairs
 
 
 def apply_typography_tiers(
@@ -1218,6 +1267,8 @@ def apply_typography_tiers(
             if member_solver.get("tier") != tier_name:
                 raise RuntimeError(f"tier {tier_name} member {member.get('id')} solver tier mismatch")
             member["typographyTierRef"] = tier_id
+            if tier_face:
+                _record_ink_offsets(member, tier_face)
         line_heights = [float(item.get("style", {}).get("lineHeightPt", base_size * 1.2)) for item in members]
         line_height = round(float(representative.get("style", {}).get("lineHeightPt", statistics.median(line_heights))), 2)
         alignments = Counter(str(item.get("style", {}).get("align", "left")) for item in members)

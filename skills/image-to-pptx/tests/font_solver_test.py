@@ -242,6 +242,25 @@ class FontSolverTest(unittest.TestCase):
         self.assertNotEqual(evidence["selected"]["actualFamily"], alias)
 
 
+class MeasuredAnchorTest(unittest.TestCase):
+    def test_expansion_preserves_each_observed_anchor(self):
+        image = Image.new("RGB", (1280, 720))
+        box = {"x": 104, "y": 344, "w": 394, "h": 27}
+        measured = {"width": 552, "height": 45}
+        for alignment, ratio in [("left", 0), ("center", 0.5), ("right", 1)]:
+            actual = font_solver._render_box_from_metrics(image, box, measured, alignment)
+            self.assertEqual(actual["x"] + ratio * actual["w"], box["x"] + ratio * box["w"])
+            self.assertGreaterEqual(actual["x"], 0)
+            self.assertLessEqual(actual["x"] + actual["w"], image.width)
+        self.assertEqual(font_solver._render_box_from_metrics(image, box, measured)["w"], 556)
+
+    def test_metric_and_uppercase_footer_do_not_reuse_body_or_caption(self):
+        line = {"role": "body", "text": "83% REPEAT ORDERS", "pixelBox": {"y": 180}}
+        self.assertNotEqual(classify_text_tier(line, 720)[0], "Body")
+        line.update(role="caption", text="Q2 REVIEW", pixelBox={"y": 620})
+        self.assertEqual(classify_text_tier(line, 720)[0], "Footnote")
+
+
 if __name__ == "__main__":
     unittest.main()
 
