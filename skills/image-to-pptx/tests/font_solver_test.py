@@ -242,10 +242,19 @@ class FontSolverTest(unittest.TestCase):
         self.assertEqual(reused["selected"]["family"], measured["selected"]["family"])
         self.assertEqual(reused["selected"]["fontSizePt"], measured["selected"]["fontSizePt"])
         self.assertEqual(reused["targetMetrics"]["provenance"], "current-line-observation")
+        self.assertEqual(style["textBoxWidthPx"], reused["layout"]["textBoxWidthPx"])
         self.assertGreater(reused["layout"]["renderedLineCount"], 1)
         self.assertEqual(reused["layout"]["renderedLineCount"], len(reused["layout"]["lineBreaks"]))
         self.assertGreater(render_box["h"], line2["pixelBox"]["h"])
         self.assertGreater(render_box["w"], 0)
+
+    def test_distinct_title_and_caption_keep_separate_glyph_requirements(self):
+        lines = [{"text": text, "regionRole": "title", "disposition": "editable-text", "pixelBox": {"h": height}}
+                 for text, height in [("Headline", 26), ("Subtitle", 13), ("Detail", 12)]]
+        requirements = build_tier_requirements(lines, 360)
+        self.assertEqual(requirements["Display Title"]["texts"], ["Headline"])
+        self.assertEqual(requirements["Caption"]["texts"], ["Subtitle", "Detail"])
+        self.assertEqual([line["regionRole"] for line in lines], ["title"] * 3)
 
     def test_low_confidence_local_crop_is_not_a_tier_glyph_requirement(self):
         lines = [

@@ -309,7 +309,9 @@ def discover_font_inventory(required_texts: Iterable[str] = (), preferred_famili
     family_glyphs = {}
     for _, record, charset in metadata:
         family_glyphs.setdefault(record["family"], set()).update(_parse_charset(charset) & required_codes)
-    preferences = _fontconfig_preferences()
+    # Fontconfig may map both Han generic families to the same serif.
+    # Retain a sans with Latin and Han coverage before ornamental fallbacks.
+    preferences = _fontconfig_preferences() + ["Noto Sans CJK SC", "DejaVu Sans"]
     family_names = sorted(family_counts, key=lambda name: (-len(family_glyphs[name]), preferences.index(name) if name in preferences else len(preferences), name.casefold()))
     family_coverage = {
         family: {
@@ -517,6 +519,8 @@ def _face_for(inventory: dict[str, Any], family: str, weight: int, text: str) ->
 
 
 def classify_text_tier(line: dict[str, Any], page_height: int) -> tuple[str, str]:
+    if line.get("measuredTier") in TIER_ORDER:
+        return line["measuredTier"], "separate-ink-height"
     role = _stable_text(line.get("regionRole") or line.get("semanticRole") or line.get("role")).casefold()
     direct = {
         "title": "Display Title",
@@ -563,6 +567,29 @@ def classify_text_tier(line: dict[str, Any], page_height: int) -> tuple[str, str
 def build_tier_requirements(lines: Iterable[dict[str, Any]], page_height: int) -> dict[str, dict[str, Any]]:
     """Collect required glyphs before any representative face is measured."""
 
+    # OCR assigns the same role to a headline and its subtitle, or to
+    # large numbers and adjacent body lines. Only split materially distinct
+    # ink heights into unused tiers, keeping one measured face per tier.
+    lines = list(lines)
+    groups = defaultdict(list)
+    for line in lines:
+        if line.get("disposition") == "editable-text" and line.get("regionRole"):
+            groups[classify_text_tier(line, page_height)[0]].append(line)
+    spare = [tier for tier in ("Caption", "Section Title", "Card Title", "Footnote", "Badge", "Body")
+             if tier not in groups]
+    for tier, members in groups.items():
+        if tier not in {"Display Title", "Body"} or not spare or len(members) < 2:
+            continue
+        heights = sorted({line["pixelBox"]["h"] for line in members if line.get("pixelBox", {}).get("h")})
+        gaps = ((b / a, b) for a, b in zip(heights, heights[1:]) if b - a >= 4)
+        ratio, split = max(gaps, default=(1, 0))
+        if ratio >= 1.25:
+            secondary = tier == "Display Title"
+            preferred = "Caption" if secondary else "Section Title"
+            target = spare.pop(spare.index(preferred) if preferred in spare else 0)
+            for line in members:
+                if (line["pixelBox"]["h"] < split) == secondary:
+                    line["measuredTier"] = target
     requirements: dict[str, dict[str, Any]] = {}
     for line in lines:
         if line.get("disposition") not in {None, "editable-text"}:
@@ -780,7 +807,7 @@ def _trial_metrics(digest, path, face_index, size, text, spacing, height, width,
     return metrics, _ink_overlap(mask, ink)
 
 
-def font_candidate_score(metrics: dict[str, float]) -> float:
+def font_candidate_score(metrics: dict[str, float], *, small=False) -> float:
     """Return a higher-is-better score used by both solver and tests."""
 
     score = (
@@ -794,7 +821,10 @@ def font_candidate_score(metrics: dict[str, float]) -> float:
     )
     # Shape similarity is measured on normalized masks. Discount a horizontal
     # scale error explicitly so narrower lookalikes cannot displace a true fit.
-    return round(score / (1 + 2 * metrics.get("widthError", 0.0)), 6)
+    # At caption sizes a two-pixel cap height error can cost a quarter
+    # of a glyph. Compare height before normalizing the candidate mask.
+    penalty = metrics.get("widthError", 0.0) + (metrics.get("heightError", 0.0) if small else 0)
+    return round(score / (1 + 2 * penalty), 6)
 
 
 def _render_box_from_metrics(image, target_box, render_metrics, align="left"):
@@ -842,7 +872,10 @@ def _ink_trials(inventory, families, text, weights, bbox, target_width, complex_
 
     px = min(range(max(8, from_height - 3), min(96, from_height + 3) + 1), key=fit)
     natural = sample.font_variant(size=px).getlength(line)
-    tracking = max(-0.75, min(1.5, (width - natural) / max(1, len(line) - 1) / PT_TO_PX))
+    # Strong negative tracking destroys word spaces. Only permit it on
+    # compact, single word labels whose observed height constrains the size.
+    minimum = -1.4 if height <= 15 and " " not in line else -0.75
+    tracking = max(minimum, min(1.5, (width - natural) / max(1, len(line) - 1) / PT_TO_PX))
     tracking = round(tracking, 3) if abs(tracking) > 0.15 else 0
     wide = round(1 + max(16, width * 0.05) / target_width, 4)
     low, high = (-0.4, 0.4)
@@ -904,35 +937,14 @@ def solve_text_style(
     families = list(inventory.get("candidateFamilies", []))[:FONT_FAMILY_CAP]
     if not families:
         raise RuntimeError("font inventory has no candidate families")
-    if representative:
-        # A tier representative has already been measured against the local
-        # visual target.  Reuse that measured truth for all later members;
-        # this branch performs no render and consumes no page budget.
-        selected = dict(representative)
-        selected["metrics"] = dict(selected.get("metrics", {}))
-        selected["metricProvenance"] = "tier-representative"
-        render_metrics = dict(selected.get("renderMetrics", {}))
-        reuse_width_scale = float(selected.get("textBoxWidthScale", 1.0))
-        reuse_line_height = float(selected.get("lineHeightPt", selected["fontSizePt"]))
-        face = next((item for item in inventory.get("faces", []) if item.get("faceId") == selected.get("faceId")), None)
-        if face is None or not face.get("pathEvidence"):
-            raise RuntimeError(f"representative face {selected.get('faceId', '')} is unavailable for deterministic layout")
-        layout = _measure_font_layout(
-            face["pathEvidence"],
-            float(selected["fontSizePt"]),
-            text,
-            float(selected["charSpacingPt"]),
-            reuse_line_height,
-            max(1, int(round(float(target_box["w"]) * reuse_width_scale))),
-            face_index=int(face.get("faceIndex", 0)),
+
+    def finish(selected, face, layout, candidates=(), attempted=0, total_combinations=0, deferred_reason="representative-reuse"):
+        layout_height = max(float(target_box["h"]), layout["renderedLineCount"] * float(selected["lineHeightPt"]) * PT_TO_PX + 8.0)
+        render_box = _render_box_from_metrics(
+            image,
+            target_box,
+            {"width": layout["textBoxWidthPx"], "height": layout_height}, alignment,
         )
-        reuse_line_count = int(layout["renderedLineCount"])
-        reuse_box = {
-            **target_box,
-            "w": layout["textBoxWidthPx"],
-            "h": max(1, int(round(max(float(target_box["h"]), reuse_line_count * reuse_line_height * PT_TO_PX + 8.0)))),
-        }
-        render_box = _render_box_from_metrics(image, target_box, {"width": reuse_box["w"], "height": reuse_box["h"]}, alignment)
         style = {
             "fontFamily": selected["family"],
             "fontSizePt": selected["fontSizePt"],
@@ -940,14 +952,23 @@ def solve_text_style(
             "color": line.get("color") or "#111111",
             "bold": selected["weight"] >= 600,
             "charSpacingPt": selected["charSpacingPt"],
-            "lineHeightPt": reuse_line_height,
-            "textBoxWidthScale": reuse_width_scale,
+            "lineHeightPt": selected["lineHeightPt"],
+            "textBoxWidthScale": selected["textBoxWidthScale"],
             "textBoxWidthPx": layout["textBoxWidthPx"],
-            "lineCount": reuse_line_count,
+            "lineCount": layout["renderedLineCount"],
             "wrap": True,
             "align": alignment,
         }
         _ink_spacing(style, face, text, render_box, target_box["y"] + target_bbox[1])
+        selected = dict(selected)
+        render = selected.pop("renderMetrics")
+        selected.pop("familyIndex")
+        selected.update(
+            renderedLineCount=render.get("renderedLineCount", render.get("lineCount", 0)),
+            lineBreaks=render.get("lineBreaks", []),
+            scoreDirection="higher-is-better",
+            metricProvenance="tier-representative" if representative else "line-measurement",
+        )
         evidence = {
             "version": SOLVER_VERSION,
             "metricVersion": METRIC_VERSION,
@@ -955,50 +976,43 @@ def solve_text_style(
             "ptToPx": round(PT_TO_PX, 8),
             "tier": tier,
             "tierEvidence": tier_evidence,
-            "representativeReuse": True,
+            "representativeReuse": bool(representative),
             "representativeTierRef": tier,
             "representativeObjectId": representative_object_id,
-            "alignmentProxy": alignment,
             "alignmentSource": alignment_source,
             "alignmentEvidence": alignment_evidence,
+            "alignmentProxy": style["align"],
             "candidateCaps": {"families": FONT_FAMILY_CAP, "sizes": FONT_SIZE_CAP, "weights": FONT_WEIGHT_CAP, "spacing": FONT_SPACING_CAP, "lineHeight": FONT_LINE_HEIGHT_CAP, "boxWidth": FONT_WIDTH_CAP, "layoutTuples": FONT_LAYOUT_TUPLE_CAP},
-            "budget": {"pageLimit": state["limit"], "pageEvaluated": state["evaluated"], "lineLimit": FONT_LINE_BUDGET, "lineEvaluated": 0},
-            "selected": {
-                "family": selected["family"],
-                "selectionFamily": selected.get("selectionFamily", selected["family"]),
-                "actualFamily": selected.get("actualFamily", selected["family"]),
-                "faceId": selected["faceId"],
-                "faceDigest": selected["faceDigest"],
-                "fontSizePt": selected["fontSizePt"],
-                "requestedWeight": selected["requestedWeight"],
-                "weight": selected["weight"],
-                "actualWeightClass": selected["actualWeightClass"],
-                "charSpacingPt": selected["charSpacingPt"],
-                "lineHeightPt": selected["lineHeightPt"],
-                "textBoxWidthScale": selected["textBoxWidthScale"],
-                "textBoxWidthPx": selected["textBoxWidthPx"],
-                "renderedLineCount": selected.get("renderMetrics", {}).get("renderedLineCount", 0),
-                "lineBreaks": selected.get("renderMetrics", {}).get("lineBreaks", []),
-                "score": selected["score"],
-                "scoreDirection": "higher-is-better",
-                "missingGlyphs": [],
-                "metrics": selected["metrics"],
-                "metricProvenance": "tier-representative",
-            },
+            "budget": {"pageLimit": state["limit"], "pageEvaluated": state["evaluated"], "lineLimit": FONT_LINE_BUDGET, "lineEvaluated": attempted},
+            "selected": selected,
             "targetMetrics": {**target_ink, "provenance": "current-line-observation"},
             "layout": layout,
-            "evaluatedCandidates": 0,
-            "evaluatedFamilies": [],
-            "evaluatedFaceIds": [],
-            "evaluatedSizes": [],
-            "evaluatedRequestedWeights": [],
-            "evaluatedSpacings": [],
-            "evaluatedLineHeights": [],
-            "evaluatedTextBoxWidthScales": [],
-            "deferredCandidates": 0,
-            "deferredReason": "representative-reuse",
+            "evaluatedCandidates": len(candidates),
+            "evaluatedFamilies": sorted({c["family"] for c in candidates}, key=str.casefold),
+            "evaluatedFaceIds": sorted({c["faceId"] for c in candidates}),
+            "evaluatedSizes": sorted({candidate["fontSizePt"] for candidate in candidates}),
+            "evaluatedRequestedWeights": sorted({candidate["requestedWeight"] for candidate in candidates}),
+            "evaluatedSpacings": sorted({candidate["charSpacingPt"] for candidate in candidates}),
+            "evaluatedLineHeights": sorted({candidate["lineHeightPt"] for candidate in candidates}),
+            "evaluatedTextBoxWidthScales": sorted({candidate["textBoxWidthScale"] for candidate in candidates}),
+            "deferredCandidates": max(0, total_combinations - len(candidates)),
+            "deferredReason": deferred_reason,
         }
         return style, render_box, evidence, tier
+
+    if representative:
+        # Only layout needs remeasurement. Font metrics still point to the
+        # original representative and consume no additional trial budget.
+        face = next((f for f in inventory["faces"] if f["faceId"] == representative["faceId"]), None)
+        if not face or not face.get("pathEvidence"):
+            raise RuntimeError(f"representative face {representative['faceId']} is unavailable for deterministic layout")
+        layout = _measure_font_layout(
+            face["pathEvidence"], representative["fontSizePt"], text, representative["charSpacingPt"],
+            representative["lineHeightPt"], max(1, round(target_width * representative["textBoxWidthScale"])),
+            face_index=int(face.get("faceIndex", 0)),
+        )
+        return finish(copy.deepcopy(representative), face, layout)
+
     line_budget = min(FONT_TIER_REPRESENTATIVE_BUDGET, FONT_LINE_BUDGET)
     available = int(state["limit"]) - int(state["evaluated"])
     if available <= 0 or available < len(families):
@@ -1078,7 +1092,7 @@ def solve_text_style(
                 "textBoxWidthPx": box_width_px,
                 "missingGlyphs": [],
                 "metrics": metrics,
-                "score": font_candidate_score(metrics),
+                "score": font_candidate_score(metrics, small=target_height <= 15),
                 "renderMetrics": copy.deepcopy(render_metrics),
             }
         )
@@ -1087,7 +1101,15 @@ def solve_text_style(
             f"no local font candidate covers OCR text {text!r}; "
             f"evaluated={attempted} deferred={deferred} tier={tier}"
         )
-    selected = max(candidates, key=lambda candidate: (candidate["score"], -candidate["familyIndex"]))
+    # One or two characters carry little evidence of typeface. Prefer
+    # the platform default when it already fits both axes within one pixel.
+    def rank(candidate):
+        m = candidate["metrics"]
+        close = (len(text) <= 2 and candidate["familyIndex"] == 0
+                 and m["widthError"] * target_width <= 1 and m["heightError"] * target_height <= 1)
+        return close, candidate["score"], -candidate["familyIndex"]
+
+    selected = max(candidates, key=rank)
     render_metrics = selected["renderMetrics"]
     rendered_line_count = int(render_metrics.get("renderedLineCount", render_metrics.get("lineCount", 1)))
     line_breaks = [str(value) for value in render_metrics.get("lineBreaks", [])]
@@ -1102,34 +1124,10 @@ def solve_text_style(
         "lineHeightPt": round(float(selected["lineHeightPt"]), 4),
         "provenance": "selected-font-layout",
     }
-    layout_height = max(float(target_box["h"]), rendered_line_count * float(selected["lineHeightPt"]) * PT_TO_PX + 8.0)
-    render_box = _render_box_from_metrics(
-        image,
-        target_box,
-        {"width": layout["textBoxWidthPx"], "height": layout_height}, alignment,
-    )
-    if tier not in tier_representatives:
-        tier_representatives[tier] = dict(selected)
-        tier_representative_objects[tier] = object_ref
-    style = {
-        "fontFamily": selected["family"],
-        "fontSizePt": selected["fontSizePt"],
-        "fontWeight": selected["weight"],
-        "color": line.get("color") or "#111111",
-        "bold": selected["weight"] >= 600,
-        "charSpacingPt": selected["charSpacingPt"],
-        "lineHeightPt": selected["lineHeightPt"],
-        "textBoxWidthScale": selected["textBoxWidthScale"],
-        "textBoxWidthPx": selected["textBoxWidthPx"],
-        "lineCount": layout["renderedLineCount"],
-        "wrap": True,
-        "align": alignment,
-    }
+    tier_representatives[tier] = copy.deepcopy(selected)
+    tier_representative_objects[tier] = object_ref
     chosen_face = next(face for face in inventory["faces"] if face["faceId"] == selected["faceId"])
-    _ink_spacing(style, chosen_face, text, render_box, target_box["y"] + target_bbox[1])
     total_combinations = len(families) * math.prod(len(set(axis)) for axis in zip(*trials))
-    evaluated_families = sorted({candidate["family"] for candidate in candidates}, key=str.casefold)
-    evaluated_face_ids = sorted({candidate["faceId"] for candidate in candidates})
     if total_combinations > len(combinations):
         deferred_reason = (
             "page-budget-cap"
@@ -1140,57 +1138,7 @@ def solve_text_style(
         deferred_reason = "missing-glyph-or-unreadable-face"
     else:
         deferred_reason = None
-    evidence = {
-        "version": SOLVER_VERSION,
-        "metricVersion": METRIC_VERSION,
-        "dpi": FONT_DPI,
-        "ptToPx": round(PT_TO_PX, 8),
-        "tier": tier,
-        "tierEvidence": tier_evidence,
-        "representativeReuse": bool(representative),
-        "representativeTierRef": tier,
-        "representativeObjectId": representative_object_id if representative else object_ref,
-        "alignmentSource": alignment_source,
-        "alignmentEvidence": alignment_evidence,
-        "alignmentProxy": style["align"],
-        "candidateCaps": {"families": FONT_FAMILY_CAP, "sizes": FONT_SIZE_CAP, "weights": FONT_WEIGHT_CAP, "spacing": FONT_SPACING_CAP, "lineHeight": FONT_LINE_HEIGHT_CAP, "boxWidth": FONT_WIDTH_CAP, "layoutTuples": FONT_LAYOUT_TUPLE_CAP},
-        "budget": {"pageLimit": state["limit"], "pageEvaluated": state["evaluated"], "lineLimit": FONT_LINE_BUDGET, "lineEvaluated": attempted},
-        "selected": {
-            "family": selected["family"],
-            "selectionFamily": selected.get("selectionFamily", families[selected["familyIndex"]]),
-            "actualFamily": selected.get("actualFamily", selected["family"]),
-            "faceId": selected["faceId"],
-            "faceDigest": selected["faceDigest"],
-            "fontSizePt": selected["fontSizePt"],
-            "requestedWeight": selected["requestedWeight"],
-            "weight": selected["weight"],
-            "actualWeightClass": selected["actualWeightClass"],
-            "charSpacingPt": selected["charSpacingPt"],
-            "lineHeightPt": selected["lineHeightPt"],
-            "textBoxWidthScale": selected["textBoxWidthScale"],
-            "textBoxWidthPx": selected["textBoxWidthPx"],
-            "renderedLineCount": selected["renderMetrics"].get("renderedLineCount", selected["renderMetrics"].get("lineCount", 0)),
-            "lineBreaks": selected["renderMetrics"].get("lineBreaks", []),
-            "score": selected["score"],
-            "scoreDirection": "higher-is-better",
-            "missingGlyphs": selected["missingGlyphs"],
-            "metrics": selected["metrics"],
-            "metricProvenance": "line-measurement",
-        },
-        "targetMetrics": {**target_ink, "provenance": "current-line-observation"},
-        "layout": layout,
-        "evaluatedCandidates": len(candidates),
-        "evaluatedFamilies": evaluated_families,
-        "evaluatedFaceIds": evaluated_face_ids,
-        "evaluatedSizes": sorted({candidate["fontSizePt"] for candidate in candidates}),
-        "evaluatedRequestedWeights": sorted({candidate["requestedWeight"] for candidate in candidates}),
-        "evaluatedSpacings": sorted({candidate["charSpacingPt"] for candidate in candidates}),
-        "evaluatedLineHeights": sorted({candidate["lineHeightPt"] for candidate in candidates}),
-        "evaluatedTextBoxWidthScales": sorted({candidate["textBoxWidthScale"] for candidate in candidates}),
-        "deferredCandidates": max(0, total_combinations - len(candidates)),
-        "deferredReason": deferred_reason,
-    }
-    return style, render_box, evidence, tier
+    return finish(selected, chosen_face, layout, candidates, attempted, total_combinations, deferred_reason)
 
 
 def _record_ink_offsets(member, face):
