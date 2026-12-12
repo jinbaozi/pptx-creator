@@ -93,6 +93,37 @@ class MeasureTest(unittest.TestCase):
         self.assertNotIn("retry", line)
         self.assertEqual(read.call_count, 1)
 
+    def test_region_ocr_list_keeps_empty_pages_order_and_invalid_regions(self):
+        image = Image.new("RGB", (30, 12), "white")
+        boxes = [{"x": x, "y": 0, "w": 10, "h": 12} for x in (20, 0, 10)]
+        boxes.insert(1, {"x": -20, "y": 0, "w": 3, "h": 4})
+        boxes.append({"x": 0, "y": 0, "w": 1, "h": 10})
+        paths = []
+        def read(manifest, lang, config):
+            self.assertEqual(lang, "eng+chi_sim")
+            self.assertIn("--psm 6", config)
+            paths.extend(Path(path) for path in Path(manifest).read_text().splitlines())
+            self.assertEqual([p.name for p in paths], ["0.png", "2.png", "3.png"])
+            self.assertTrue(all(p.exists() for p in paths))
+            return "A  B\n\f\f-19.5%\n"
+        with patch.object(MEASURE.pytesseract, "image_to_string", side_effect=read) as ocr:
+            results = MEASURE._crop_texts(image, boxes, "eng+chi_sim")
+        self.assertEqual(ocr.call_count, 1)
+        self.assertEqual([text for text, _ in results], ["A B", "", "", "-19.5%", ""])
+        self.assertEqual(results[1][1]["reason"], "invalid-box")
+        self.assertEqual(results[2][1]["status"], "measured")
+        self.assertEqual(results[4][1]["reason"], "empty-crop")
+        self.assertFalse(any(p.exists() for p in paths))
+
+    def test_region_ocr_falls_back_without_assigning_partial_or_ambiguous_results(self):
+        image = Image.new("RGB", (24, 12), "white")
+        boxes = [{"x": x, "y": 0, "w": 12, "h": 12} for x in (0, 12)]
+        for bad in ("partial", "one\ftwo\f", RuntimeError("list input unavailable")):
+            with patch.object(MEASURE.pytesseract, "image_to_string", side_effect=[bad, "a", "b"]) as ocr:
+                results = MEASURE._crop_texts(image, boxes, "eng")
+            self.assertEqual([text for text, _ in results], ["A", "B"])
+            self.assertEqual(ocr.call_count, 3)
+
     def test_cer_charges_missing_and_extra_characters(self):
         self.assertEqual(MEASURE.cer("ABC", "ABC"), 0)
         self.assertGreater(MEASURE.cer("ABC", "AB"), 0)

@@ -12,6 +12,7 @@ from collections import Counter, defaultdict
 from functools import lru_cache
 from io import BytesIO
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from PIL import Image, ImageChops, ImageStat
@@ -666,6 +667,10 @@ def _region_severity(profile: dict[str, Any]) -> float:
     return round(clamp(value, 0.1, 4.0), 6)
 
 
+def _regional_text(text: str) -> tuple[str, dict[str, Any]]:
+    return normalize_ocr_text(text), {"status": "measured", "method": "regional-ocr-psm-6"}
+
+
 def _crop_text(path: Path | Image.Image, box: dict[str, Any], langs: str) -> tuple[str, dict[str, Any]]:
     """Run independent OCR on exactly one source/render crop."""
 
@@ -682,9 +687,51 @@ def _crop_text(path: Path | Image.Image, box: dict[str, Any], langs: str) -> tup
             lang=langs,
             config="--psm 6",
         )
-        return normalize_ocr_text(text), {"status": "measured", "method": "regional-ocr-psm-6"}
+        return _regional_text(text)
     except Exception as error:
         return "", _metric_unavailable(str(error), "regional-ocr")
+
+
+def _crop_texts(image: Image.Image, boxes: list[dict[str, Any]], langs: str):
+    """Read bounded lists of independent PSM 6 crops in page order."""
+    results = []
+    batch_size = 128
+    for start in range(0, len(boxes), batch_size):
+        batch = boxes[start:start + batch_size]
+        if len(batch) == 1:
+            results.append(_crop_text(image, batch[0], langs))
+            continue
+        observed = {}
+        try:
+            with TemporaryDirectory(prefix="region-ocr-") as directory:
+                root = Path(directory).resolve()
+                if "\n" in str(root) or "\r" in str(root):
+                    raise ValueError("Unsafe OCR list path")
+                names = {}
+                for i, box in enumerate(batch):
+                    safe = _safe_box(box, image.width, image.height)
+                    if not safe or safe[2] - safe[0] < 2 or safe[3] - safe[1] < 2:
+                        continue  # _crop_text records the exact reason below.
+                    name = root / f"{i}.png"
+                    image.crop(safe).save(name)
+                    names[i] = name
+                if len(names) > 1:
+                    manifest = root / "pages.txt"
+                    manifest.write_text("".join(f"{name}\n" for name in names.values()), encoding="utf-8")
+                    # No adaptive training or document dictionary across crops.
+                    text = pytesseract.image_to_string(
+                        str(manifest), lang=langs,
+                        config="--psm 6 -c classify_enable_learning=0 -c tessedit_enable_doc_dict=0",
+                    )
+                    pages = text.split("\f")  # Empty pages still occupy one slot.
+                    if len(pages) == len(names):
+                        observed = {i: _regional_text(page) for i, page in zip(names, pages)}
+        except (OSError, ValueError, TypeError, OverflowError, RuntimeError):
+            # Some engines lack list support. Never assign partial evidence.
+            observed.clear()
+        results.extend(observed[i] if i in observed else _crop_text(image, box, langs)
+                       for i, box in enumerate(batch))
+    return results
 
 
 def _region_palette(path: Path | Image.Image, box: dict[str, Any]) -> tuple[list[tuple[int, int, int]], dict[str, Any]]:
@@ -784,6 +831,7 @@ def measure_region_profile(
     langs: str,
     *,
     evidence: _PageEvidence | None = None,
+    ocr_pair=None,
 ) -> dict[str, Any]:
     """Measure one RegionProfile from independent source/render crops.
 
@@ -809,9 +857,9 @@ def measure_region_profile(
     normalized_mae = pixel.get("normalizedMae")
     mae_status = {"status": "measured", "method": "regional-rgb-normalized-mae"} if normalized_mae is not None else _metric_unavailable("missing-mae-result", "regional-rgb-normalized-mae")
 
-    (source_text, source_ocr_status), (render_text, render_ocr_status) = evidence.observe(
-        _crop_text, box, langs, separate=True
-    )
+    if ocr_pair is None:
+        ocr_pair = evidence.observe(_crop_text, box, langs, separate=True)
+    (source_text, source_ocr_status), (render_text, render_ocr_status) = ocr_pair
     if source_ocr_status.get("status") != "measured":
         ocr_value = None
         ocr_status = source_ocr_status
@@ -1585,11 +1633,15 @@ def measure(args: argparse.Namespace) -> dict[str, Any]:
                 })
             else:
                 adjustments.append(item)
+        profiles = sorted(slide.get("regionProfiles", []), key=lambda item: str(item.get("id", "")))
+        boxes = [profile.get("pixelBox") or profile.get("box") or {} for profile in profiles]
+        src_ocr, dst_ocr = evidence.observe(_crop_texts, boxes, langs, separate=True)
         measured_regions = [
             measure_region_profile(
                 source_path, render_page, profile, slide, object_reports, langs, evidence=evidence,
+                ocr_pair=(src_ocr[i], dst_ocr[i]),
             )
-            for profile in sorted(slide.get("regionProfiles", []), key=lambda item: str(item.get("id", "")))
+            for i, profile in enumerate(profiles)
         ]
         top_regions = rank_error_regions(measured_regions)
         executable_regions = [item for item in top_regions if item.get("impact") is not None and item.get("impactStatus", {}).get("status") == "measured"]
