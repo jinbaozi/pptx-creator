@@ -49,6 +49,8 @@ class RenderPreviewTest(unittest.TestCase):
                 RENDER_PREVIEW.subprocess, "run", side_effect=fake_run
             ):
                 report = RENDER_PREVIEW.render(pptx, root / "preview", 320, 180)
+            export = next(call for call in calls if "--convert-to" in call)
+            self.assertIn("UseLosslessCompression", export[export.index("--convert-to") + 1])
             pdftoppm_call = next(call for call in calls if call[0] == "/fake/pdftoppm")
             self.assertEqual(
                 pdftoppm_call[pdftoppm_call.index("-scale-to-x") : pdftoppm_call.index("-scale-to-y") + 2],
@@ -72,6 +74,8 @@ class RenderPreviewTest(unittest.TestCase):
                 with self.assertRaises(RENDER_PREVIEW.PreviewError) as context:
                     RENDER_PREVIEW.render(pptx, root / "preview", 320, 180)
             self.assertEqual(context.exception.code, "E_RENDER_SIZE_MISMATCH")
+            export = next(call for call in calls if "--convert-to" in call)
+            self.assertIn("UseLosslessCompression", export[export.index("--convert-to") + 1])
             pdftoppm_call = next(call for call in calls if call[0] == "/fake/pdftoppm")
             self.assertNotIn("-r", pdftoppm_call)
 

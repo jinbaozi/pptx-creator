@@ -126,7 +126,7 @@ def render(
                 "--headless",
                 f"-env:UserInstallation={profile_uri}",
                 "--convert-to",
-                "pdf",
+                'pdf:impress_pdf_Export:{"UseLosslessCompression":{"type":"boolean","value":"true"}}',
                 "--outdir",
                 str(output_dir),
                 str(pptx.resolve()),
