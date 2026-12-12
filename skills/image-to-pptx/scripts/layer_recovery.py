@@ -6,7 +6,7 @@ derives evidence from pixels supplied by the caller.  The public
 ``analyze_layers`` entry point returns JSON-compatible dictionaries so that the
 image analyzer can attach the result to its existing source-bound report.
 
-The implementation uses Pillow and the Python standard library.  OpenCV is not
+The implementation uses Pillow, NumPy and scikit-image.  OpenCV is not
 required; no model, network request, or implicit asset download is made.
 """
 
@@ -18,6 +18,8 @@ from collections import Counter, deque
 from dataclasses import dataclass
 from statistics import median
 from typing import Any, Iterable, Iterator, Mapping, Sequence
+
+import numpy as np
 
 try:  # Pillow is a declared Skill dependency, but keep imports graceful.
     from PIL import Image
@@ -280,18 +282,20 @@ def foreground_mask(
     rgb = image.convert("RGB")
     bg = _coerce_rgb(background) if background is not None else estimate_background_color(rgb, tolerance=tolerance)
     alpha = _alpha_values(image)
-    rgb_pixels = rgb.load()
-    alpha_pixels = alpha.load() if alpha is not None else None
-    result = bytearray(image.width * image.height)
-    for y in range(image.height):
-        row_offset = y * image.width
-        for x in range(image.width):
-            index = row_offset + x
-            if alpha_pixels is not None and int(alpha_pixels[x, y]) <= int(alpha_threshold):
-                result[index] = 0
-            else:
-                result[index] = 255 if color_distance(rgb_pixels[x, y], bg) > float(tolerance) else 0
-    return Image.frombytes("L", image.size, bytes(result))
+    visible = rgb_distances(rgb, bg) > float(tolerance)
+    if alpha is not None:
+        visible &= np.asarray(alpha) > int(alpha_threshold)
+    return Image.fromarray(visible.astype(np.uint8) * 255)
+
+
+def rgb_distances(image: Image.Image, color: Sequence[int]) -> np.ndarray:
+    """Compute Euclidean RGB distances in bounded strips with no uint8 wrap."""
+    source = np.asarray(image)[..., :3]
+    out = np.empty(source.shape[:2], dtype=np.float64)
+    for y in range(0, image.height, 128):
+        delta = np.subtract(source[y:y + 128], color, dtype=np.int32)
+        np.sqrt(np.einsum("ijk,ijk->ij", delta, delta), out=out[y:y + 128], dtype=np.float64)
+    return out
 
 
 # ``build_*`` is a descriptive alias used by integration callers.
@@ -347,6 +351,157 @@ def _sampled_contour(points: Sequence[tuple[int, int]], max_points: int) -> list
     return [[int(x), int(y)] for x, y in sampled]
 
 
+def _seed_labels(rgb: np.ndarray, tolerance: float, connectivity: int) -> np.ndarray:
+    """Contract exact-color islands, then flood their graph in raster order.
+
+    A pixel within tolerance of the seed makes its whole connected, identical
+    island eligible. A possible edge inside the flood joins two colors at most
+    twice the tolerance apart. Never use neighbor distance for admission.
+    """
+    from skimage.measure import label
+
+    packed = rgb @ np.array([65536, 256, 1], dtype=np.int32)
+    labels = label(packed, background=-1, connectivity=connectivity // 4).astype(np.int64, copy=False)
+    if not tolerance or not labels.size:
+        return labels
+    del packed
+    size = int(labels.max()) + 1
+    edges = []
+    limit = math.ceil(min(3 * 255**2, 4 * tolerance * tolerance))
+    steps = [(1, 0), (0, 1)]
+    if connectivity == 8:
+        steps += [(1, 1), (-1, 1)]
+    height, width = labels.shape
+    for dx, dy in steps:
+        for y in range(0, height - dy, 128):
+            stop = min(y + 128, height - dy)
+            left = np.s_[y:stop, max(0, -dx):width - max(0, dx)]
+            right = np.s_[y + dy:stop + dy, max(0, dx):width + min(0, dx)]
+            changed = np.nonzero(labels[left] != labels[right])
+            delta = np.subtract(rgb[left][changed], rgb[right][changed], dtype=np.int32)
+            near = np.einsum("ij,ij->i", delta, delta) <= limit
+            if not near.any():
+                continue
+            idx = tuple(axis[near] for axis in changed)
+            a, b = labels[left][idx], labels[right][idx]
+            # Collapse duplicate boundary pairs before accumulating the next strip.
+            edges.append(np.unique(np.minimum(a, b) * size + np.maximum(a, b)))
+    if not edges:
+        return labels
+
+    # Compress adjacency into sorted integer arrays, avoiding one Python set
+    # and a color tuple per pixel on highly textured pages.
+    i, j = np.divmod(np.unique(np.concatenate(edges)), size)
+    del edges
+    pairs = np.sort(np.concatenate((i * size + j, j * size + i)))
+    rows, neighbors = np.divmod(pairs, size)
+    del pairs, i, j
+    counts = np.bincount(rows, minlength=size)
+    del rows
+    offsets = np.concatenate(([0], counts.cumsum()))
+    colors = np.empty((size, 3), dtype=np.uint8)
+    colors[labels] = rgb
+    mapping = np.arange(size, dtype=np.int32)
+    for seed in np.flatnonzero(counts).tolist():
+        if mapping[seed] != seed:
+            continue
+        pending = [seed]
+        while pending:
+            current = pending.pop()
+            for other in neighbors[offsets[current]:offsets[current + 1]].tolist():
+                # Earlier seeds and their members are already owned.
+                if other <= seed or mapping[other] != other:
+                    continue
+                if math.dist(colors[seed], colors[other]) <= tolerance:
+                    mapping[other] = seed
+                    pending.append(other)
+    return mapping[labels]
+
+
+def component_regions(source: np.ndarray, min_area: int, connectivity: int = 8, tolerance: float = 0):
+    """Yield tight boxes and local masks in order of each first pixel."""
+    from skimage.measure import label, regionprops
+
+    if connectivity not in (4, 8):
+        raise LayerRecoveryError("connectivity must be 4 or 8")
+    if source.ndim == 3:
+        labels = _seed_labels(source, tolerance, connectivity)
+    else:
+        labels = label(source, connectivity=connectivity // 4)
+    if min_area > 1:
+        small = np.bincount(labels.ravel()) < min_area
+        labels[small[labels]] = 0
+    for region in regionprops(labels):
+        y, x, bottom, right = region.bbox
+        yield PixelBox(x, y, right - x, bottom - y), region.image
+
+
+def _visit(mask: np.ndarray, connectivity: int, *, depth_first: bool = False):
+    """Keep the original traversal order for contour sampling and palette ties."""
+    width = mask.shape[1] + 2
+    offsets = (-1, 1, -width, width)
+    neighbors = offsets if connectivity == 4 else offsets + (-width - 1, width - 1, -width + 1, width + 1)
+    active = np.pad(mask, 1).tobytes()
+    start = active.index(1)
+    unvisited = bytearray(active)
+    unvisited[start] = 0
+    queue = deque([start])
+    take = queue.pop if depth_first else queue.popleft
+    while queue:
+        i = take()
+        boundary = False
+        for step in neighbors:
+            j = i + step
+            if unvisited[j]:
+                unvisited[j] = 0
+                queue.append(j)
+            elif not active[j] and step in offsets:
+                boundary = True
+        if boundary or depth_first:
+            yield i % width - 1, i // width - 1
+
+
+def representative_color(rgb: np.ndarray, mask: np.ndarray) -> tuple[int, int, int]:
+    """Return the modal color, retaining the bounded seed-first palette on ties."""
+    codes = rgb[mask] @ np.array([65536, 256, 1], dtype=np.int32)
+    colors, counts = np.unique(codes, return_counts=True)
+    if len(colors) <= 512 and np.count_nonzero(counts == counts.max()) == 1:
+        winner = int(colors[counts.argmax()])
+        return winner >> 16, winner >> 8 & 255, winner & 255
+    sample = Counter()
+    for x, y in _visit(mask, 4, depth_first=True):
+        color = tuple(rgb[y, x].tolist())
+        if len(sample) < 512 or color in sample:
+            sample[color] += 1
+    return sample.most_common(1)[0][0]
+
+
+def _records(source, min_area, connectivity, max_contour_points, tolerance=0):
+    records = []
+    for box, mask in component_regions(source, min_area, connectivity, tolerance):
+        ys, xs = np.nonzero(mask)
+        area = len(xs)
+        contour = [(x + box.x, y + box.y) for x, y in _visit(mask, connectivity)]
+        record = {
+            "area": area,
+            "centroid": {"x": round((int(xs.sum()) + box.x * area) / area, 4),
+                         "y": round((int(ys.sum()) + box.y * area) / area, 4)},
+            "fillRatio": round(area / box.area, 6),
+            "perimeterPx": len(contour),
+            "contour": _sampled_contour(contour, max_contour_points),
+            "box": box.as_dict(), "pixelBox": box.as_dict()
+        }
+        record["maskConfidence"] = record["fillRatio"]
+        if source.ndim == 3:
+            totals = source[box.y:box.bottom, box.x:box.right][mask].sum(axis=0)
+            record["meanColor"] = [round(int(value) / area, 4) for value in totals]
+        records.append(record)
+    records.sort(key=lambda item: (item["box"]["y"], item["box"]["x"], -item["area"]))
+    for index, item in enumerate(records, 1):
+        item["id"] = f"component-{index:03d}"
+    return records
+
+
 def label_components(
     mask: Any,
     *,
@@ -356,85 +511,10 @@ def label_components(
     max_contour_points: int = DEFAULT_MAX_CONTOUR_POINTS,
 ) -> list[dict[str, Any]]:
     """Label binary mask components and return deterministic JSON records."""
-
-    binary = _binary_mask(mask, threshold=threshold)
-    if connectivity not in (4, 8):
-        raise LayerRecoveryError("connectivity must be 4 or 8")
+    binary = np.asarray(_binary_mask(mask, threshold=threshold), dtype=bool)
     if min_area < 1:
         raise LayerRecoveryError("min_area must be positive")
-    width, height = binary.size
-    pixels = binary.load()
-    visited = bytearray(width * height)
-    neighbor_deltas = ((-1, 0), (1, 0), (0, -1), (0, 1))
-    if connectivity == 8:
-        neighbor_deltas = neighbor_deltas + ((-1, -1), (-1, 1), (1, -1), (1, 1))
-    raw: list[dict[str, Any]] = []
-
-    for y in range(height):
-        for x in range(width):
-            start = y * width + x
-            if visited[start] or int(pixels[x, y]) < 128:
-                continue
-            visited[start] = 1
-            queue: deque[int] = deque([start])
-            points: list[tuple[int, int]] = []
-            min_x = max_x = x
-            min_y = max_y = y
-            while queue:
-                current = queue.popleft()
-                px, py = current % width, current // width
-                points.append((px, py))
-                min_x, max_x = min(min_x, px), max(max_x, px)
-                min_y, max_y = min(min_y, py), max(max_y, py)
-                for dx, dy in neighbor_deltas:
-                    nx, ny = px + dx, py + dy
-                    if nx < 0 or ny < 0 or nx >= width or ny >= height:
-                        continue
-                    index = ny * width + nx
-                    if not visited[index] and int(pixels[nx, ny]) >= 128:
-                        visited[index] = 1
-                        queue.append(index)
-            area = len(points)
-            if area < min_area:
-                continue
-            point_set = set(points)
-            boundary = [
-                (px, py)
-                for px, py in points
-                if any((px + dx, py + dy) not in point_set for dx, dy in neighbor_deltas[:4])
-            ]
-            box = PixelBox(min_x, min_y, max_x - min_x + 1, max_y - min_y + 1)
-            perimeter = len(boundary)
-            raw.append(
-                {
-                    "_top": min_y,
-                    "_left": min_x,
-                    "_area": area,
-                    "box": box,
-                    "area": area,
-                    "centroid": {
-                        "x": round(sum(px for px, _ in points) / area, 4),
-                        "y": round(sum(py for _, py in points) / area, 4),
-                    },
-                    "fillRatio": round(area / max(1, box.area), 6),
-                    "perimeterPx": perimeter,
-                    "contour": _sampled_contour(boundary, max_contour_points),
-                }
-            )
-
-    raw.sort(key=lambda item: (item["_top"], item["_left"], -item["_area"]))
-    result: list[dict[str, Any]] = []
-    for index, item in enumerate(raw, 1):
-        box = item.pop("box")
-        item.pop("_top", None)
-        item.pop("_left", None)
-        item.pop("_area", None)
-        item["id"] = f"component-{index:03d}"
-        item["box"] = box.as_dict()
-        item["pixelBox"] = box.as_dict()
-        item["maskConfidence"] = round(min(1.0, max(0.0, float(item["fillRatio"]))), 6)
-        result.append(item)
-    return result
+    return _records(binary, min_area, connectivity, max_contour_points)
 
 
 def _color_components(
@@ -448,83 +528,7 @@ def _color_components(
     source = _require_image(image).convert("RGB")
     if tolerance < 0:
         raise LayerRecoveryError("tolerance must be non-negative")
-    width, height = source.size
-    pixels = source.load()
-    visited = bytearray(width * height)
-    deltas = [(-1, 0), (1, 0), (0, -1), (0, 1)]
-    if connectivity == 8:
-        deltas.extend(((-1, -1), (-1, 1), (1, -1), (1, 1)))
-    if connectivity not in (4, 8):
-        raise LayerRecoveryError("connectivity must be 4 or 8")
-    records: list[dict[str, Any]] = []
-    for y in range(height):
-        for x in range(width):
-            start = y * width + x
-            if visited[start]:
-                continue
-            seed = tuple(int(value) for value in pixels[x, y])
-            visited[start] = 1
-            queue: deque[int] = deque([start])
-            points: list[tuple[int, int]] = []
-            while queue:
-                current = queue.popleft()
-                px, py = current % width, current // width
-                points.append((px, py))
-                for dx, dy in deltas:
-                    nx, ny = px + dx, py + dy
-                    if nx < 0 or ny < 0 or nx >= width or ny >= height:
-                        continue
-                    index = ny * width + nx
-                    if visited[index]:
-                        continue
-                    candidate = tuple(int(value) for value in pixels[nx, ny])
-                    if color_distance(seed, candidate) <= float(tolerance):
-                        visited[index] = 1
-                        queue.append(index)
-            if len(points) < min_area:
-                continue
-            point_set = set(points)
-            boundary = [
-                (px, py)
-                for px, py in points
-                if any((px + dx, py + dy) not in point_set for dx, dy in deltas[:4])
-            ]
-            min_x, max_x = min(px for px, _ in points), max(px for px, _ in points)
-            min_y, max_y = min(py for _, py in points), max(py for _, py in points)
-            box = PixelBox(min_x, min_y, max_x - min_x + 1, max_y - min_y + 1)
-            records.append(
-                {
-                    "_top": min_y,
-                    "_left": min_x,
-                    "_area": len(points),
-                    "box": box,
-                    "area": len(points),
-                    "centroid": {
-                        "x": round(sum(px for px, _ in points) / len(points), 4),
-                        "y": round(sum(py for _, py in points) / len(points), 4),
-                    },
-                    "fillRatio": round(len(points) / max(1, box.area), 6),
-                    "perimeterPx": len(boundary),
-                    "contour": _sampled_contour(boundary, max_contour_points),
-                    "meanColor": [
-                        round(sum(pixels[px, py][channel] for px, py in points) / len(points), 4)
-                        for channel in range(3)
-                    ],
-                }
-            )
-    records.sort(key=lambda item: (item["_top"], item["_left"], -item["_area"]))
-    output: list[dict[str, Any]] = []
-    for index, item in enumerate(records, 1):
-        box = item.pop("box")
-        item.pop("_top", None)
-        item.pop("_left", None)
-        item.pop("_area", None)
-        item["id"] = f"component-{index:03d}"
-        item["box"] = box.as_dict()
-        item["pixelBox"] = box.as_dict()
-        item["maskConfidence"] = round(min(1.0, max(0.0, float(item["fillRatio"]))), 6)
-        output.append(item)
-    return output
+    return _records(np.asarray(source), min_area, connectivity, max_contour_points, tolerance)
 
 
 def connected_components(
@@ -729,99 +733,26 @@ def find_mask_holes(mask: Any, *, threshold: int = 128, connectivity: int = 4, m
     """Find enclosed background regions in a binary foreground mask."""
 
     binary = _binary_mask(mask, threshold=threshold)
-    if connectivity not in (4, 8):
-        raise LayerRecoveryError("connectivity must be 4 or 8")
-    width, height = binary.size
-    pixels = binary.load()
-    visited = bytearray(width * height)
-    deltas = [(-1, 0), (1, 0), (0, -1), (0, 1)]
-    if connectivity == 8:
-        deltas.extend(((-1, -1), (-1, 1), (1, -1), (1, 1)))
-    holes: list[dict[str, Any]] = []
-    for y in range(height):
-        for x in range(width):
-            start = y * width + x
-            if visited[start] or int(pixels[x, y]) >= 128:
-                continue
-            visited[start] = 1
-            queue: deque[int] = deque([start])
-            points: list[tuple[int, int]] = []
-            touches_boundary = False
-            while queue:
-                current = queue.popleft()
-                px, py = current % width, current // width
-                points.append((px, py))
-                if px in (0, width - 1) or py in (0, height - 1):
-                    touches_boundary = True
-                for dx, dy in deltas:
-                    nx, ny = px + dx, py + dy
-                    if nx < 0 or ny < 0 or nx >= width or ny >= height:
-                        continue
-                    index = ny * width + nx
-                    if not visited[index] and int(pixels[nx, ny]) < 128:
-                        visited[index] = 1
-                        queue.append(index)
-            if touches_boundary or len(points) < min_area:
-                continue
-            min_x, max_x = min(px for px, _ in points), max(px for px, _ in points)
-            min_y, max_y = min(py for _, py in points), max(py for _, py in points)
-            box = PixelBox(min_x, min_y, max_x - min_x + 1, max_y - min_y + 1)
-            holes.append({"_top": min_y, "_left": min_x, "_area": len(points), "box": box, "area": len(points), "pixels": points})
-    holes.sort(key=lambda item: (item["_top"], item["_left"], -item["_area"]))
-    output: list[dict[str, Any]] = []
+    holes = [{"box": box.as_dict(), "pixelBox": box.as_dict(), "area": area}
+             for box, mask in _holes(binary, connectivity)
+             if (area := int(mask.sum())) >= min_area]
+    holes.sort(key=lambda item: (item["box"]["y"], item["box"]["x"], -item["area"]))
     for index, hole in enumerate(holes, 1):
-        box = hole.pop("box")
-        hole.pop("_top", None)
-        hole.pop("_left", None)
-        hole.pop("_area", None)
         hole["id"] = f"hole-{index:03d}"
-        hole["box"] = box.as_dict()
-        hole["pixelBox"] = box.as_dict()
-        # Keep internal points private; callers can inspect area/box while report
-        # builders avoid accidentally emitting a large pixel list.
-        hole.pop("pixels", None)
-        output.append(hole)
-    return output
+    return holes
 
 
-def _hole_points(mask: Any, *, threshold: int = 128, connectivity: int = 4) -> list[tuple[dict[str, Any], list[tuple[int, int]]]]:
-    """Internal hole finder retaining point lists for a repair pass."""
+def _holes(binary, connectivity):
+    for box, region in component_regions(np.asarray(binary) < 128, 1, connectivity):
+        if box.x and box.y and box.right < binary.width and box.bottom < binary.height:
+            yield box, region
 
-    binary = _binary_mask(mask, threshold=threshold)
-    width, height = binary.size
-    pixels = binary.load()
-    visited = bytearray(width * height)
-    deltas = [(-1, 0), (1, 0), (0, -1), (0, 1)]
-    if connectivity == 8:
-        deltas.extend(((-1, -1), (-1, 1), (1, -1), (1, 1)))
-    results: list[tuple[dict[str, Any], list[tuple[int, int]]]] = []
-    for y in range(height):
-        for x in range(width):
-            start = y * width + x
-            if visited[start] or int(pixels[x, y]) >= 128:
-                continue
-            visited[start] = 1
-            queue: deque[int] = deque([start])
-            points: list[tuple[int, int]] = []
-            touches = False
-            while queue:
-                current = queue.popleft()
-                px, py = current % width, current // width
-                points.append((px, py))
-                touches = touches or px in (0, width - 1) or py in (0, height - 1)
-                for dx, dy in deltas:
-                    nx, ny = px + dx, py + dy
-                    if 0 <= nx < width and 0 <= ny < height:
-                        index = ny * width + nx
-                        if not visited[index] and int(pixels[nx, ny]) < 128:
-                            visited[index] = 1
-                            queue.append(index)
-            if touches:
-                continue
-            min_x, max_x = min(px for px, _ in points), max(px for px, _ in points)
-            min_y, max_y = min(py for _, py in points), max(py for _, py in points)
-            results.append(({"area": len(points), "box": PixelBox(min_x, min_y, max_x - min_x + 1, max_y - min_y + 1)}, points))
-    return results
+
+def _hole_points(mask: Any, *, threshold: int = 128, connectivity: int = 4):
+    """Yield only enclosed regions; pixel order is immaterial to repair."""
+    for box, local in _holes(_binary_mask(mask, threshold=threshold), connectivity):
+        ys, xs = np.nonzero(local)
+        yield {"area": len(xs), "box": box}, list(zip((xs + box.x).tolist(), (ys + box.y).tolist()))
 
 
 def _median_color(colors: Sequence[Sequence[int]]) -> tuple[int, int, int] | None:

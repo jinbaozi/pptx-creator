@@ -11,7 +11,7 @@ import math
 import os
 import shutil
 import sys
-from collections import Counter, defaultdict, deque
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -49,7 +49,8 @@ try:
 except ImportError:  # pragma: no cover - exercised by doctor/error tests
     pytesseract = None
 
-from layer_recovery import analyze_layers, infer_layers
+import numpy as np
+from layer_recovery import analyze_layers, component_regions, infer_layers, representative_color, rgb_distances
 from font_solver import (
     apply_typography_tiers,
     build_tier_requirements,
@@ -1287,118 +1288,78 @@ def exact_color_components(
 
     tolerance = max(0, int(tolerance))
     width, height = image.size
-    pixels = image.load()
-    seen = bytearray(width * height)
+    rgb = np.asarray(image)[..., :3]
     shapes: list[dict[str, Any]] = []
     connectors: list[dict[str, Any]] = []
     minimum = max(80, round(width * height * 0.00008))
 
-    for y in range(height):
-        for x in range(width):
-            start = y * width + x
-            if seen[start]:
-                continue
-            color = pixels[x, y]
-            stack = [start]
-            seen[start] = 1
-            count = 0
-            min_x = max_x = x
-            min_y = max_y = y
-            sample_colors: Counter[tuple[int, int, int]] = Counter()
-            while stack:
-                current = stack.pop()
-                px = current % width
-                py = current // width
-                count += 1
-                pixel_color = pixels[px, py]
-                # Keep the color summary bounded for high-entropy photos while
-                # preserving a useful dominant fill for native reconstruction.
-                if len(sample_colors) < 512 or pixel_color in sample_colors:
-                    sample_colors[pixel_color] += 1
-                min_x = min(min_x, px)
-                max_x = max(max_x, px)
-                min_y = min(min_y, py)
-                max_y = max(max_y, py)
-                for nx, ny in ((px - 1, py), (px + 1, py), (px, py - 1), (px, py + 1)):
-                    if nx < 0 or ny < 0 or nx >= width or ny >= height:
-                        continue
-                    neighbor = ny * width + nx
-                    neighbor_color = pixels[nx, ny]
-                    close = (
-                        neighbor_color == color
-                        if tolerance == 0
-                        else color_distance(neighbor_color, color) <= tolerance
-                    )
-                    if not seen[neighbor] and close:
-                        seen[neighbor] = 1
-                        stack.append(neighbor)
-            if count < minimum:
-                continue
-            box = Box(min_x, min_y, max_x - min_x + 1, max_y - min_y + 1)
-            fill_ratio = count / max(1, box.area)
-            representative = sample_colors.most_common(1)[0][0] if sample_colors else color
-            spans_page = (
-                (box.w >= width * 0.90 and box.h >= height * 0.90)
-                or box.area >= width * height * 0.80
+    for region, active in component_regions(rgb, minimum, 4, tolerance):
+        box = Box(**region.as_dict())
+        count = int(active.sum())
+        fill_ratio = count / box.area
+        representative = representative_color(rgb[box.y:box.bottom, box.x:box.right], active)
+        spans_page = (
+            (box.w >= width * 0.90 and box.h >= height * 0.90)
+            or box.area >= width * height * 0.80
+        )
+        if spans_page or (
+            color_distance(representative, background) <= max(1, tolerance)
+            and box.area >= width * height * 0.70
+        ):
+            continue
+        base = {
+            "pixelBox": box.as_dict(),
+            "polygon": box_polygon(box),
+            "color": rgb_hex(representative),
+            "confidence": round(fill_ratio, 4),
+            "colorTolerancePx": tolerance,
+            "colorDistance": "rgb-euclidean-seed",
+        }
+        if (box.w >= width * 0.20 and box.h <= 6) or (
+            box.h >= height * 0.20 and box.w <= 6
+        ):
+            connectors.append(
+                {
+                    **base,
+                    "type": "connector",
+                    "widthPx": max(1, min(box.w, box.h)),
+                    "direction": "horizontal" if box.w >= box.h else "vertical",
+                }
             )
-            if spans_page or (
-                color_distance(representative, background) <= max(1, tolerance)
-                and box.area >= width * height * 0.70
-            ):
-                continue
-            base = {
-                "pixelBox": box.as_dict(),
-                "polygon": box_polygon(box),
-                "color": rgb_hex(representative),
-                "confidence": round(fill_ratio, 4),
-                "colorTolerancePx": tolerance,
-                "colorDistance": "rgb-euclidean-seed",
-            }
-            if (box.w >= width * 0.20 and box.h <= 6) or (
-                box.h >= height * 0.20 and box.w <= 6
-            ):
-                connectors.append(
-                    {
-                        **base,
-                        "type": "connector",
-                        "widthPx": max(1, min(box.w, box.h)),
-                        "direction": "horizontal" if box.w >= box.h else "vertical",
-                    }
-                )
-                continue
-            if box.w < 8 or box.h < 8:
-                continue
-            if (
-                (box.w >= width * 0.04 and box.h >= height * 0.02)
-                or (box.w <= 16 and box.h >= height * 0.12)
-                or (box.h <= 16 and box.w >= width * 0.12)
-            ) and fill_ratio >= 0.90:
-                shapes.append(
-                    {
-                        **base,
-                        "type": "shape",
-                        "shape": "rect",
-                        "fill": True,
-                        "borderWidthPx": 0,
-                    }
-                )
-            elif (
-                box.w >= width * 0.08
-                and box.h >= height * 0.025
-                and 0.004 <= fill_ratio <= 0.24
-            ):
-                ratio = box.w / max(1, box.h)
-                shape = "ellipse" if 0.85 <= ratio <= 1.15 and fill_ratio >= 0.06 else "rect"
-                perimeter = max(1, 2 * (box.w + box.h))
-                shapes.append(
-                    {
-                        **base,
-                        "type": "shape",
-                        "shape": shape,
-                        "fill": False,
-                        "borderWidthPx": max(1, round(count / perimeter)),
-                    }
-                )
+            continue
+        if box.w < 8 or box.h < 8:
+            continue
+        if (
+            (box.w >= width * 0.04 and box.h >= height * 0.02)
+            or (box.w <= 16 and box.h >= height * 0.12)
+            or (box.h <= 16 and box.w >= width * 0.12)
+        ) and fill_ratio >= 0.90:
+            shapes.append(
+                {
+                    **base,
+                    "type": "shape",
+                    "shape": "rect",
+                    "fill": True,
+                    "borderWidthPx": 0,
+                }
+            )
+        elif (
+            box.w >= width * 0.08
+            and box.h >= height * 0.025
+            and 0.004 <= fill_ratio <= 0.24
+        ):
+            ratio = box.w / max(1, box.h)
+            shape = "ellipse" if 0.85 <= ratio <= 1.15 and fill_ratio >= 0.06 else "rect"
+            perimeter = max(1, 2 * (box.w + box.h))
+            shapes.append(
+                {
+                    **base,
+                    "type": "shape",
+                    "shape": shape,
+                    "fill": False,
+                    "borderWidthPx": max(1, round(count / perimeter)),
+                }
+            )
     return shapes, connectors
 
 
@@ -1452,13 +1413,10 @@ def measure_ink(
     mask = Image.new("L", image.size, 0)
     if box is None:
         return mask
-    source = image.load()
     local_background = _local_background(image, box, margin=max(2, tolerance + 1))
-    output = mask.load()
-    for y in range(box.y, box.bottom):
-        for x in range(box.x, box.right):
-            if color_distance(tuple(source[x, y]), local_background) >= max(8, ink_threshold):
-                output[x, y] = 255
+    crop = image.crop((box.x, box.y, box.right, box.bottom))
+    active = rgb_distances(crop, local_background) >= max(8, ink_threshold)
+    mask.paste(Image.fromarray(active.astype(np.uint8) * 255), (box.x, box.y))
     return mask
 
 
@@ -1513,26 +1471,15 @@ def _observed_component_mask(
         int(item.get("colorTolerancePx", tolerance) or tolerance),
         tolerance,
     ) + 4
-    source = image.load()
-    output = mask.load()
-    for y in range(box.y, box.bottom):
-        for x in range(box.x, box.right):
-            if color_distance(tuple(source[x, y]), observed) <= claim_tolerance:
-                output[x, y] = 255
+    crop = image.crop((box.x, box.y, box.right, box.bottom))
+    active = rgb_distances(crop, observed) <= claim_tolerance
+    mask.paste(Image.fromarray(active.astype(np.uint8) * 255), (box.x, box.y))
     return mask
 
 
 def _background_mask(image: Image.Image, background: tuple[int, int, int], tolerance: int) -> Image.Image:
-    source = image.load()
-    width, height = image.size
-    data = bytearray(width * height)
-    index = 0
-    for y in range(height):
-        for x in range(width):
-            if color_distance(source[x, y], background) <= tolerance:
-                data[index] = 255
-            index += 1
-    return Image.frombytes("L", image.size, bytes(data))
+    active = rgb_distances(image, background) <= tolerance
+    return Image.fromarray(active.astype(np.uint8) * 255)
 
 
 def _binary_union(*masks: Image.Image) -> Image.Image:
@@ -1570,54 +1517,22 @@ def _residual_components(
 ) -> tuple[list[dict[str, Any]], Image.Image]:
     """Label residual pixels after native claims, preserving each component mask."""
 
-    width, height = image.size
-    active = residual_mask.load()
-    visited = bytearray(width * height)
     union = Image.new("L", image.size, 0)
-    union_pixels = union.load()
     records: list[dict[str, Any]] = []
-    for y in range(height):
-        for x in range(width):
-            start = y * width + x
-            if visited[start] or active[x, y] < 128:
-                continue
-            visited[start] = 1
-            queue: deque[int] = deque([start])
-            points: list[tuple[int, int]] = []
-            while queue:
-                current = queue.popleft()
-                px, py = current % width, current // width
-                points.append((px, py))
-                for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1)):
-                    nx, ny = px + dx, py + dy
-                    if 0 <= nx < width and 0 <= ny < height:
-                        index = ny * width + nx
-                        if not visited[index] and active[nx, ny] >= 128:
-                            visited[index] = 1
-                            queue.append(index)
-            if len(points) < min_area:
-                continue
-            min_x = min(px for px, _ in points)
-            max_x = max(px for px, _ in points)
-            min_y = min(py for _, py in points)
-            max_y = max(py for _, py in points)
-            component_mask = Image.new("L", image.size, 0)
-            component_pixels = component_mask.load()
-            for px, py in points:
-                component_pixels[px, py] = 255
-                union_pixels[px, py] = 255
-            box = Box(min_x, min_y, max_x - min_x + 1, max_y - min_y + 1)
-            records.append(
-                {
-                    "type": "image",
-                    "pixelBox": box.as_dict(),
-                    "reason": "claimed-pixel-residual",
-                    "confidence": 1.0,
-                    "_mask": component_mask,
-                    "maskDigest": _mask_digest(component_mask),
-                    "source": "post-claim-connected-component",
-                }
-            )
+    for box, active in component_regions(np.asarray(residual_mask) >= 128, min_area):
+        component_mask = Image.new("L", image.size, 0)
+        local = Image.fromarray(active.astype(np.uint8) * 255)
+        component_mask.paste(local, (box.x, box.y))
+        union.paste(255, (box.x, box.y, box.right, box.bottom), local)
+        records.append({
+            "type": "image",
+            "pixelBox": box.as_dict(),
+            "reason": "claimed-pixel-residual",
+            "confidence": 1.0,
+            "_mask": component_mask,
+            "maskDigest": _mask_digest(component_mask),
+            "source": "post-claim-connected-component",
+        })
     records.sort(key=lambda item: (item["pixelBox"]["y"], item["pixelBox"]["x"], item["pixelBox"]["w"], item["pixelBox"]["h"]))
     return records, union
 
@@ -1638,20 +1553,14 @@ def validate_ownership_masks(
     total = size[0] * size[1]
     binary = {name: masks[name].convert("L").point(lambda value: 255 if value >= 128 else 0, mode="L") for name in required}
     counts = {name: _mask_count(mask) for name, mask in binary.items()}
-    overlap = Image.new("L", size, 0)
-    overlap_pixels = overlap.load()
-    unassigned = 0
-    for y in range(size[1]):
-        for x in range(size[0]):
-            owners = sum(1 for name in required if binary[name].getpixel((x, y)) >= 128)
-            if owners > 1:
-                overlap_pixels[x, y] = 255
-            if owners == 0:
-                unassigned += 1
+    owners = np.zeros((size[1], size[0]), dtype=np.uint8)
+    for mask in binary.values():
+        owners += np.asarray(mask) >= 128
+    unassigned = total - int(np.count_nonzero(owners))
     native_union = _binary_union(binary["native_text"], binary["native_shape"])
     if ImageChops.multiply(binary["raster_asset"], native_union).getbbox():
         fail("E_RASTER_NATIVE_TEXT_OVERLAP", "raster asset mask overlaps native text or shape ownership")
-    if overlap.getbbox():
+    if (owners > 1).any():
         fail("E_PIXEL_OWNERSHIP_CONFLICT", "ownership masks overlap on visible pixels")
     unassigned_share = unassigned / max(1, total)
     if unassigned_share > float(unassigned_budget):
@@ -1960,61 +1869,21 @@ def _group_positions(values: list[int], tolerance: int = 2) -> list[int]:
     return [round(sum(group) / len(group)) for group in groups]
 
 
-def _longest_true_run(values: list[bool]) -> int:
-    longest = current = 0
-    for value in values:
-        current = current + 1 if value else 0
-        longest = max(longest, current)
-    return longest
-
-
 def _pixel_grid_positions(
     image: Image.Image,
     background: tuple[int, int, int],
 ) -> tuple[list[int], list[int], tuple[int, int, int, int] | None]:
     """Find repeated long dark runs for grids that merged at intersections."""
+    def long_runs(mask):
+        # Pad both ends so every row has matched start and stop transitions.
+        edges = np.diff(np.pad(mask, ((0, 0), (1, 1))), axis=1)
+        rows, columns = np.nonzero(edges)
+        lengths = columns[1::2] - columns[::2]
+        qualified = rows[::2][lengths >= max(20, mask.shape[1] * 0.25)]
+        return _group_positions(np.unique(qualified).tolist())
 
-    width, height = image.size
-    pixels = image.load()
-    threshold = 28
-    horizontal_rows: list[int] = []
-    horizontal_bounds: list[tuple[int, int]] = []
-    for y in range(height):
-        mask = [color_distance(pixels[x, y], background) > threshold for x in range(width)]
-        if _longest_true_run(mask) < max(20, round(width * 0.25)):
-            continue
-        runs: list[tuple[int, int]] = []
-        start: int | None = None
-        for x, active in enumerate(mask + [False]):
-            if active and start is None:
-                start = x
-            elif not active and start is not None:
-                runs.append((start, x))
-                start = None
-        longest = max(runs, key=lambda value: value[1] - value[0], default=(0, 0))
-        if longest[1] - longest[0] >= width * 0.25:
-            horizontal_rows.append(y)
-            horizontal_bounds.append(longest)
-    vertical_columns: list[int] = []
-    vertical_bounds: list[tuple[int, int]] = []
-    for x in range(width):
-        mask = [color_distance(pixels[x, y], background) > threshold for y in range(height)]
-        if _longest_true_run(mask) < max(20, round(height * 0.25)):
-            continue
-        runs = []
-        start = None
-        for y, active in enumerate(mask + [False]):
-            if active and start is None:
-                start = y
-            elif not active and start is not None:
-                runs.append((start, y))
-                start = None
-        longest = max(runs, key=lambda value: value[1] - value[0], default=(0, 0))
-        if longest[1] - longest[0] >= height * 0.25:
-            vertical_columns.append(x)
-            vertical_bounds.append(longest)
-    rows = _group_positions(horizontal_rows)
-    columns = _group_positions(vertical_columns)
+    active = rgb_distances(image, background) > 28
+    rows, columns = long_runs(active), long_runs(active.T)
     if len(rows) < 2 or len(columns) < 2:
         return [], [], None
     # Use the grouped line centers for the outer edge.  Run bounds can stop at
