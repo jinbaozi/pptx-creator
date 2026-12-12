@@ -39,6 +39,40 @@ async function runComparator(root, sourceBytes, renderBytes) {
 }
 
 describe("self-contained visual metrics", () => {
+  it("keeps single-level deltas, clipped edge windows and row-major ties at the SSIM threshold", async () => {
+    const root = await mkdtemp(join(tmpdir(), "html-to-pptx-visual-edges-"));
+    try {
+      const source = join(root, "source"), render = join(root, "render");
+      await Promise.all([mkdir(source), mkdir(render)]);
+      await execFileAsync(PYTHON, ["-c", `
+from PIL import Image
+import sys
+a = Image.new("RGB", (17, 9), "black")
+b = a.copy()
+for i, point in enumerate([None, (7, 7), (8, 7), (16, 8)]):
+    if point:
+        b.putpixel(point, (0, 0, 1) if i == 3 else (1, 0, 0))
+    a.save(f"{sys.argv[1]}/{i}.png")
+    b.save(f"{sys.argv[2]}/slide-{i}.png")
+`, source, render]);
+      const report = join(root, "report.json");
+      const args = [resolve("scripts/compare-deck.py"), source, render, report,
+        "--tile-size", "8", "--bad-pixel-threshold", "0", "--ssim-threshold"];
+      await execFileAsync(PYTHON, [...args, "0.99965861"]);
+      const { slides } = JSON.parse(await readFile(report, "utf8"));
+      expect(slides.map(s => s.worstTile.x)).toEqual([0, 0, 0, 16]);
+      expect(slides[0].ssim).toBe(1);
+      expect(slides[1].ssim).toBe(0.99999552);
+      expect(slides[2].worstTile).toMatchObject({ y: 0, badPixelRatio: 0.015625 });
+      expect(slides[3].worstTile).toEqual({ x: 16, y: 8, width: 1, height: 1, mae: 0.001307, badPixelRatio: 1 });
+      expect(slides[3].ssim).toBe(0.99965861);
+      await expect(execFileAsync(PYTHON, [...args, "0.99965862"])).rejects.toMatchObject({ code: 2 });
+      expect(JSON.parse(await readFile(report, "utf8")).summary.passed).toBe(false);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("reports SSIM, normalized MAE, and a near-threshold local tile", async () => {
     const root = await mkdtemp(join(tmpdir(), "html-to-pptx-visual-metrics-"));
     try {

@@ -47,33 +47,24 @@ def _luma_pixels(image: Image.Image) -> list[float]:
     ]
 
 
-def _ssim(reference: Image.Image, candidate: Image.Image, window_size: int = 8) -> float:
-    """Compute a tiled grayscale SSIM score without third-party arrays.
-
-    This is the standard luminance/contrast/structure form with the usual
-    constants for an 8-bit signal.  Eight-pixel windows expose local text and
-    shape omissions while avoiding a global score being dominated by one large
-    background. Keeping this implementation scalar makes the metric
-    reproducible in an isolated Skill package.
-    """
-
-    reference_values = _luma_pixels(reference)
-    candidate_values = _luma_pixels(candidate)
+def _ssim(reference: Image.Image, candidate: Image.Image, difference: Image.Image) -> float:
+    """Preserve the row-major mean over all 8x8 windows, including partial edges."""
+    # Binarize *before* reducing. One changed channel in 64 pixels contributes
+    # at least 255/64, so even a one-level difference cannot round down to zero.
+    changed = difference.point(([0] + [255] * 255) * 3).reduce(8)
     c1 = (0.01 * 255.0) ** 2
     c2 = (0.03 * 255.0) ** 2
-    width, height = reference.size
-    values: list[float] = []
-    for left, top, tile_width, tile_height in _iter_tile_boxes(width, height, window_size):
-        ref_window: list[float] = []
-        cand_window: list[float] = []
-        for row in range(top, top + tile_height):
-            start = row * width + left
-            end = start + tile_width
-            ref_window.extend(reference_values[start:end])
-            cand_window.extend(candidate_values[start:end])
-        count = len(ref_window)
-        if count == 0:
+    values = []
+    for index, mask in enumerate(changed.getdata()):
+        if mask == (0, 0, 0):
+            values.append(1.0)
             continue
+        row, col = divmod(index, changed.width)
+        x, y = col * 8, row * 8
+        box = (x, y, min(x + 8, reference.width), min(y + 8, reference.height))
+        ref_window = _luma_pixels(reference.crop(box))
+        cand_window = _luma_pixels(candidate.crop(box))
+        count = len(ref_window)
         reference_mean = sum(ref_window) / count
         candidate_mean = sum(cand_window) / count
         reference_variance = sum((value - reference_mean) ** 2 for value in ref_window) / count
@@ -99,54 +90,25 @@ def _iter_tile_boxes(width: int, height: int, tile_size: int) -> Iterable[tuple[
             yield left, top, min(tile_size, width - left), min(tile_size, height - top)
 
 
-def _worst_tile(
-    reference: Image.Image,
-    candidate: Image.Image,
-    tile_size: int,
-    bad_pixel_threshold: float,
-) -> dict:
-    """Return the highest-MAE tile, with deterministic row-major tie breaking."""
-
-    reference_pixels = list(reference.getdata())
-    candidate_pixels = list(candidate.getdata())
-    width, height = reference.size
-    best: dict | None = None
-    for left, top, tile_width, tile_height in _iter_tile_boxes(width, height, tile_size):
+def _worst_tile(difference: Image.Image, tile_size: int, bad_pixel_threshold: float) -> dict:
+    """Keep the first maximum after six-place rounding, even for identical slides."""
+    best = None
+    for x, y, width, height in _iter_tile_boxes(*difference.size, tile_size):
+        tile = difference.crop((x, y, x + width, y + height))
+        if best is not None and tile.getbbox() is None:
+            continue
         total = 0.0
         bad = 0
-        count = tile_width * tile_height
-        for row in range(top, top + tile_height):
-            start = row * width + left
-            for offset in range(tile_width):
-                ref = reference_pixels[start + offset]
-                cand = candidate_pixels[start + offset]
-                delta = (
-                    abs(ref[0] - cand[0])
-                    + abs(ref[1] - cand[1])
-                    + abs(ref[2] - cand[2])
-                ) / (3.0 * 255.0)
-                total += delta
-                if delta > bad_pixel_threshold:
-                    bad += 1
-        mae = total / max(count, 1)
-        candidate_tile = {
-            "x": left,
-            "y": top,
-            "width": tile_width,
-            "height": tile_height,
-            "mae": round(mae, 6),
-            "badPixelRatio": round(bad / max(count, 1), 6),
-        }
-        if best is None or candidate_tile["mae"] > best["mae"]:
-            best = candidate_tile
-    return best or {
-        "x": 0,
-        "y": 0,
-        "width": 0,
-        "height": 0,
-        "mae": 0.0,
-        "badPixelRatio": 0.0,
-    }
+        for red, green, blue in tile.getdata():
+            delta = (red + green + blue) / 765.0
+            total += delta
+            bad += delta > bad_pixel_threshold
+        count = width * height
+        mae = round(total / count, 6)
+        if best is None or mae > best["mae"]:
+            best = {"x": x, "y": y, "width": width, "height": height,
+                    "mae": mae, "badPixelRatio": round(bad / count, 6)}
+    return best
 
 
 def compare_images(
@@ -171,13 +133,13 @@ def compare_images(
     difference.save(diff_path)
     mean = sum(ImageStat.Stat(difference).mean) / 3.0
     normalized_mae = mean / 255.0
-    worst_tile = _worst_tile(reference, candidate, tile_size, bad_pixel_threshold)
+    worst_tile = _worst_tile(difference, tile_size, bad_pixel_threshold)
     result.update({
         "diff": str(diff_path.resolve()),
         "meanAbsChannelDiff": round(mean, 4),
         "normalizedMae": round(normalized_mae, 8),
         "similarity": round(max(0.0, 1.0 - normalized_mae), 6),
-        "ssim": round(_ssim(reference, candidate), 8),
+        "ssim": round(_ssim(reference, candidate, difference), 8),
         "worstTile": worst_tile,
         "worstTileMae": worst_tile["mae"],
         "worstTileBadPixelRatio": worst_tile["badPixelRatio"],
@@ -196,34 +158,13 @@ def compare(
     with Image.open(reference_path) as reference_image, Image.open(candidate_path) as candidate_image:
         reference = reference_image.convert("RGB")
         candidate = candidate_image.convert("RGB")
-        size_match = reference.size == candidate.size
-        result = {
+        result = compare_images(reference, candidate, diff_path, tile_size=tile_size, bad_pixel_threshold=bad_pixel_threshold)
+        result.update({
             "reference": str(reference_path.resolve()),
             "candidate": str(candidate_path.resolve()),
-            "diff": None,
             "referenceSha256": sha256(reference_path),
             "candidateSha256": sha256(candidate_path),
-            "referenceSize": {"width": reference.width, "height": reference.height},
-            "candidateSize": {"width": candidate.width, "height": candidate.height},
-            "sizeMatch": size_match,
-        }
-        if not size_match:
-            result.update(
-                {
-                    "meanAbsChannelDiff": None,
-                    "normalizedMae": None,
-                    "similarity": None,
-                    "ssim": None,
-                    "worstTile": None,
-                    "worstTileMae": None,
-                    "worstTileBadPixelRatio": None,
-                    "passed": False,
-                    "failureReason": "source and candidate image dimensions must match exactly",
-                }
-            )
-            return result
-
-        result.update(compare_images(reference, candidate, diff_path, tile_size=tile_size, bad_pixel_threshold=bad_pixel_threshold))
+        })
         return result
 
 
@@ -315,29 +256,32 @@ def compare_components(
         (component_summary_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
         return {"version": "2.0.0", "ssimMetric": {"algorithm": "tiled-grayscale-ssim", "version": "1.0.0", "windowSize": 8, "dataRange": 255, "gaussianWeights": False}, "status": "unavailable", "reason": "no-key-components", "components": [], "summary": summary}
     reports = []
+    loaded_index = None
     for component in components:
         index = component["slideIndex"]
         if index < 0 or index >= len(source_paths) or index >= len(render_paths):
             raise SystemExit(f"component {component['id']} references invalid slideIndex {index}")
-        with Image.open(source_paths[index]) as source_image, Image.open(render_paths[index]) as render_image:
-            source = source_image.convert("RGB")
-            render = render_image.convert("RGB")
-            if source.size != render.size:
-                reports.append({"id": component["id"], "slideIndex": index, "sizeMatch": False, "passed": False, "failureReason": "source and candidate slide dimensions must match exactly"})
-                continue
-            clipped = _clip_component_box(component, source.size)
-            if clipped is None:
-                raise SystemExit(f"component {component['id']} box lies outside slide bounds")
-            left, top, right, bottom = clipped
-            source_crop = source.crop((left, top, right, bottom))
-            render_crop = render.crop((left, top, right, bottom))
-            diff_path = component_diff_dir / f"component-{component['id']}.png"
-            result = compare_images(source_crop, render_crop, diff_path, tile_size=tile_size, bad_pixel_threshold=bad_pixel_threshold)
-            result.update({"id": component["id"], "slideIndex": index, "kind": component.get("kind"), "box": {"x": left, "y": top, "w": right - left, "h": bottom - top}})
-            result["passed"] = bool(result.get("sizeMatch") and result.get("ssim") is not None and result["ssim"] >= ssim_threshold and result.get("normalizedMae") is not None and result["normalizedMae"] <= normalized_mae_threshold)
-            result["ssimThreshold"] = ssim_threshold
-            result["normalizedMaeThreshold"] = normalized_mae_threshold
-            reports.append(result)
+        if index != loaded_index:
+            with Image.open(source_paths[index]) as source_image, Image.open(render_paths[index]) as render_image:
+                source = source_image.convert("RGB")
+                render = render_image.convert("RGB")
+            loaded_index = index
+        if source.size != render.size:
+            reports.append({"id": component["id"], "slideIndex": index, "sizeMatch": False, "passed": False, "failureReason": "source and candidate slide dimensions must match exactly"})
+            continue
+        clipped = _clip_component_box(component, source.size)
+        if clipped is None:
+            raise SystemExit(f"component {component['id']} box lies outside slide bounds")
+        left, top, right, bottom = clipped
+        source_crop = source.crop((left, top, right, bottom))
+        render_crop = render.crop((left, top, right, bottom))
+        diff_path = component_diff_dir / f"component-{component['id']}.png"
+        result = compare_images(source_crop, render_crop, diff_path, tile_size=tile_size, bad_pixel_threshold=bad_pixel_threshold)
+        result.update({"id": component["id"], "slideIndex": index, "kind": component.get("kind"), "box": {"x": left, "y": top, "w": right - left, "h": bottom - top}})
+        result["passed"] = bool(result.get("sizeMatch") and result.get("ssim") is not None and result["ssim"] >= ssim_threshold and result.get("normalizedMae") is not None and result["normalizedMae"] <= normalized_mae_threshold)
+        result["ssimThreshold"] = ssim_threshold
+        result["normalizedMaeThreshold"] = normalized_mae_threshold
+        reports.append(result)
     summary = {
         "status": "passed" if reports and all(report.get("passed") for report in reports) else "failed",
         "count": len(reports),
