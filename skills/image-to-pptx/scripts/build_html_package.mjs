@@ -115,8 +115,7 @@ function assertSemanticIds(slides) {
   }
 }
 
-const slideNotes = (slide) =>
-  `Reconstructed from ${slide.sourceRef}; confidence is recorded in the component tree.`;
+const slideNotes = slide => slide.notes ?? "";
 
 const visualBox = (object) =>
   object.type === "text" ? object.renderBox ?? object.pixelBox : object.pixelBox;
@@ -298,7 +297,7 @@ body{min-height:100vh;display:grid;place-items:center;font-family:Arial,sans-ser
 .deck{width:var(--slide-width);height:var(--slide-height);overflow:hidden;position:relative}
 .slide{position:absolute;inset:0;width:var(--slide-width);height:var(--slide-height);overflow:hidden;display:none}
 .slide.active{display:block}.object{position:absolute;margin:0;padding:0}.connector{transform-origin:left center}
-.hud{position:fixed;right:1rem;bottom:1rem;color:white;background:#0009;padding:.35rem .6rem;border-radius:.4rem;font:14px Arial}
+.hud{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 @media(max-width:${width}px){.deck{transform:scale(calc(100vw / ${width}));transform-origin:center center}}
 @media print{body{display:block;background:white}.deck{width:auto;height:auto}.slide{display:block!important;position:relative;page-break-after:always}.hud{display:none}}
 </style>

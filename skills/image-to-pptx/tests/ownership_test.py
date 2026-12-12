@@ -27,6 +27,16 @@ def empty_masks(size):
 
 
 class OwnershipTest(unittest.TestCase):
+    def test_subpixel_text_edges_do_not_create_raster_slivers(self):
+        image = Image.new("RGB", (64, 48), (245, 247, 251))
+        image.paste((234, 237, 242), (10, 12, 11, 21))
+        image.paste((16, 42, 67), (11, 12, 15, 21))
+        masks, report, residuals = analyze_images.build_ownership_masks(
+            image, [{"pixelBox": {"x": 10, "y": 12, "w": 5, "h": 9}}], [], [])
+        self.assertEqual(masks["native_text"].getpixel((10, 16)), 255)
+        self.assertEqual(report["conflictPixels"], 0)
+        self.assertEqual(residuals, [])
+
     def test_masks_are_disjoint_complete_and_repeatable(self):
         image = Image.new("RGB", (64, 48), "white")
         draw = ImageDraw.Draw(image)

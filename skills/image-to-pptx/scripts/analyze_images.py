@@ -1609,7 +1609,10 @@ def build_ownership_masks(
 
     background = edge_background(image)
     background_mask = _background_mask(image, background, COLOR_TOLERANCE + tolerance_px)
-    text_masks = [measure_ink(image, line.get("pixelBox", {}), tolerance_px) for line in text_lines]
+    # Cover the same antialiased fringe excluded by the background test.
+    # A gap between thresholds otherwise creates narrow raster slivers on glyphs.
+    text_masks = [measure_ink(image, line.get("pixelBox", {}), tolerance_px,
+                              ink_threshold=COLOR_TOLERANCE + tolerance_px) for line in text_lines]
     native_text = _binary_union(*text_masks) if text_masks else Image.new("L", image.size, 0)
     native_items = list(shapes) + list(connectors)
     component_masks: dict[str, Image.Image] = {}
