@@ -1,4 +1,4 @@
-"""Structured XML operations for bounded custom paths and chart data evidence."""
+"""Verify native chart caches, embedded workbooks and table content."""
 import io
 import json
 import posixpath
@@ -7,33 +7,8 @@ import sys
 import zipfile
 import xml.etree.ElementTree as ET
 NS = {'a':'http://schemas.openxmlformats.org/drawingml/2006/main','p':'http://schemas.openxmlformats.org/presentationml/2006/main','c':'http://schemas.openxmlformats.org/drawingml/2006/chart','r':'http://schemas.openxmlformats.org/officeDocument/2006/relationships','s':'http://schemas.openxmlformats.org/spreadsheetml/2006/main'}
-for key,value in NS.items(): ET.register_namespace(key,value)
 def tag(ns,name): return '{'+NS[ns]+'}'+name
 
-def patch_paths(path, patches):
-    with zipfile.ZipFile(path) as source:
-        files={name:source.read(name) for name in source.namelist()}
-    for index, entries in enumerate(patches):
-        if not entries: continue
-        name=f'ppt/slides/slide{index+1}.xml';root=ET.fromstring(files[name])
-        for entry in entries:
-            shapes=[node for node in root.iter(tag('p','sp')) if node.find('p:nvSpPr/p:cNvPr',NS) is not None and node.find('p:nvSpPr/p:cNvPr',NS).get('name')==entry['id']]
-            if len(shapes)!=1: raise ValueError('custom geometry requires exactly one stable shape identity')
-            properties=shapes[0].find('p:spPr',NS)
-            for old in list(properties):
-                if old.tag in (tag('a','prstGeom'),tag('a','custGeom')): properties.remove(old)
-            geometry=ET.Element(tag('a','custGeom'))
-            properties.insert(1 if len(properties) and properties[0].tag==tag('a','xfrm') else 0,geometry)
-            for child in ('avLst','gdLst','ahLst','cxnLst'): ET.SubElement(geometry,tag('a',child))
-            ET.SubElement(geometry,tag('a','rect'),{'l':'0','t':'0','r':'r','b':'b'})
-            paths=ET.SubElement(geometry,tag('a','pathLst'));node=ET.SubElement(paths,tag('a','path'),{'w':'1000000','h':'1000000'})
-            for command in entry['customGeometry']:
-                kind={'move':'moveTo','line':'lnTo','cubic':'cubicBezTo','quadratic':'quadBezTo','close':'close'}[command['kind']]
-                child=ET.SubElement(node,tag('a',kind))
-                for point in command['points']: ET.SubElement(child,tag('a','pt'),{'x':str(round(point['x']*1000000)),'y':str(round(point['y']*1000000))})
-        files[name]=ET.tostring(root,encoding='utf-8',xml_declaration=True)
-    with zipfile.ZipFile(path,'w',zipfile.ZIP_DEFLATED) as out:
-        for name,content in files.items(): out.writestr(name,content)
 
 def check_workbook(book, refs, errors):
     strings = []
@@ -187,10 +162,6 @@ def audit_tables(deck, tables):
 if __name__ == '__main__':
     operation, path = sys.argv[1:]
     payload = json.load(sys.stdin)
-    if operation == 'patch-paths':
-        patch_paths(path, payload)
-        print('{}')
-        sys.exit()
     with zipfile.ZipFile(path) as deck:
         if operation == 'audit-native':
             result = {'chartData': audit_charts(deck, payload['charts']), 'tables': audit_tables(deck, payload['tables'])}

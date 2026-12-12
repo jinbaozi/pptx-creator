@@ -1,14 +1,14 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { runOoxmlTool } from "./lib/ooxml-tools.mjs";
+import { mkdir, readFile } from "node:fs/promises";
+import { rewriteSlides } from "./lib/ooxml-tools.mjs";
 import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import JSZip from "jszip";
 import pptxgen from "pptxgenjs";
 import { measuredTextLines } from "./lib/text-fit.mjs";
 import { parseDesignFile } from "./parse-design-md.mjs";
 import { expandChartElement, nativeChartSpec } from "./lib/chart-renderer.mjs";
 import { expandDiagramElement } from "./lib/diagram-compiler.mjs";
-import { applyPptxGroups } from "./lib/group-renderer.mjs";
+import { validateGroupManifest, escapeXml } from "./lib/group-renderer.mjs";
+import { patchSlide } from "./lib/ooxml-patches.mjs";
 
 const SHAPES = { rect: "rect", roundRect: "roundRect", pill: "roundRect", circle: "ellipse", ellipse: "ellipse" };
 const IMAGE_SHAPES = new Set(["rect", "roundRect", "ellipse"]);
@@ -170,15 +170,6 @@ function applyElementRotation(options, element) {
   return options;
 }
 
-function xmlEscape(value) {
-  return String(value ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&apos;");
-}
-
 function inchesToEmu(value) {
   const number = Number(value);
   return Number.isFinite(number) ? Math.round(number * 914400) : null;
@@ -325,230 +316,6 @@ function gradientFillXml(gradient) {
   return `<a:gradFill rotWithShape="1"><a:gsLst>${stops}</a:gsLst><a:lin ang="${angle}" scaled="0"/></a:gradFill>`;
 }
 
-async function patchGradientFills(pptxPath, gradientPatches) {
-  if (!gradientPatches.some((slide) => slide.length > 0)) return;
-  const zip = await JSZip.loadAsync(await readFile(pptxPath));
-  for (const [slideIndex, patches] of gradientPatches.entries()) {
-    if (patches.length === 0) continue;
-    const slidePath = `ppt/slides/slide${slideIndex + 1}.xml`;
-    const file = zip.file(slidePath);
-    if (!file) continue;
-    let xml = await file.async("string");
-    for (const patch of patches) {
-      const gradientXml = gradientFillXml(patch.gradient);
-      if (!gradientXml) continue;
-      const name = xmlEscape(patch.id);
-      const shapePattern = new RegExp(`(<p:sp><p:nvSpPr><p:cNvPr[^>]*name="${name}"[\\s\\S]*?<p:spPr>[\\s\\S]*?)(<a:solidFill>[\\s\\S]*?</a:solidFill>|<a:noFill/>)([\\s\\S]*?</p:spPr>)`);
-      xml = xml.replace(shapePattern, `$1${gradientXml}$3`);
-    }
-    zip.file(slidePath, xml);
-  }
-  await writeFile(pptxPath, await zip.generateAsync({ type: "nodebuffer" }));
-}
-
-async function patchConnectorShapes(pptxPath, connectorPatches) {
-  if (!connectorPatches.some((slide) => slide.length > 0)) return;
-  const zip = await JSZip.loadAsync(await readFile(pptxPath));
-  for (const [slideIndex, ids] of connectorPatches.entries()) {
-    if (!ids?.length) continue;
-    const path = `ppt/slides/slide${slideIndex + 1}.xml`;
-    const file = zip.file(path);
-    if (!file) continue;
-    const names = new Set(ids.map((id) => String(id)));
-    let xml = await file.async("string");
-    xml = xml.replace(/<p:sp>[\s\S]*?<\/p:sp>/g, (block) => {
-      const name = block.match(/<p:cNvPr\b[^>]*\bname="([^"]+)"/)?.[1] ?? "";
-      if (!names.has(name)) return block;
-      return block
-        .replace(/^<p:sp>/, "<p:cxnSp>")
-        .replace(/<p:nvSpPr>/, "<p:nvCxnSpPr>")
-        .replace(/<p:cNvSpPr\s*\/?\s*>/, "<p:cNvCxnSpPr/>")
-        .replace(/<\/p:nvSpPr>/, "</p:nvCxnSpPr>")
-        .replace(/<\/p:sp>$/, "</p:cxnSp>");
-    });
-    zip.file(path, xml);
-  }
-  await writeFile(pptxPath, await zip.generateAsync({ type: "nodebuffer" }));
-}
-
-async function patchBackgroundGradientFills(pptxPath, backgroundPatches) {
-  if (!backgroundPatches.some(Boolean)) return;
-  const zip = await JSZip.loadAsync(await readFile(pptxPath));
-  for (const [slideIndex, gradient] of backgroundPatches.entries()) {
-    if (!gradient) continue;
-    const gradientXml = gradientFillXml(gradient);
-    if (!gradientXml) continue;
-    const slidePath = `ppt/slides/slide${slideIndex + 1}.xml`;
-    const file = zip.file(slidePath);
-    if (!file) continue;
-    let xml = await file.async("string");
-    const backgroundXml = `<p:bg><p:bgPr>${gradientXml}</p:bgPr></p:bg>`;
-    if (/<p:bg>[\s\S]*?<\/p:bg>/.test(xml)) {
-      xml = xml.replace(/<p:bg>[\s\S]*?<\/p:bg>/, backgroundXml);
-    } else {
-      xml = xml.replace("<p:cSld", "<p:cSld").replace(/(<p:cSld[^>]*>)/, `$1${backgroundXml}`);
-    }
-    zip.file(slidePath, xml);
-  }
-  await writeFile(pptxPath, await zip.generateAsync({ type: "nodebuffer" }));
-}
-
-async function patchImageShapes(pptxPath, imageShapePatches) {
-  if (!imageShapePatches.some((slide) => slide.length > 0)) return;
-  const zip = await JSZip.loadAsync(await readFile(pptxPath));
-  for (const [slideIndex, patches] of imageShapePatches.entries()) {
-    if (patches.length === 0) continue;
-    const slidePath = `ppt/slides/slide${slideIndex + 1}.xml`;
-    const file = zip.file(slidePath);
-    if (!file) continue;
-    let xml = await file.async("string");
-    for (const patch of patches) {
-      if (!IMAGE_SHAPES.has(patch.imageShape)) continue;
-      const name = xmlEscape(patch.id);
-      const picturePattern = new RegExp(
-        `(<p:pic>[\\s\\S]*?<p:nvPicPr>[\\s\\S]*?<p:cNvPr[^>]*name="${name}"[\\s\\S]*?<p:spPr>[\\s\\S]*?<a:prstGeom prst=")(rect|roundRect|ellipse)("[\\s\\S]*?</a:prstGeom>)`
-      );
-      xml = xml.replace(picturePattern, `$1${patch.imageShape}$3`);
-    }
-    zip.file(slidePath, xml);
-  }
-  await writeFile(pptxPath, await zip.generateAsync({ type: "nodebuffer" }));
-}
-
-async function patchRoundRectAdjustments(pptxPath, roundRectPatches) {
-  if (!roundRectPatches.some((slide) => slide.length > 0)) return;
-  const zip = await JSZip.loadAsync(await readFile(pptxPath));
-  for (const [slideIndex, patches] of roundRectPatches.entries()) {
-    if (patches.length === 0) continue;
-    const slidePath = `ppt/slides/slide${slideIndex + 1}.xml`;
-    const file = zip.file(slidePath);
-    if (!file) continue;
-    let xml = await file.async("string");
-    for (const patch of patches) {
-      const name = xmlEscape(patch.id);
-      const shapePattern = new RegExp(
-        `(<p:sp><p:nvSpPr><p:cNvPr[^>]*name="${name}"[\\s\\S]*?<p:spPr>[\\s\\S]*?)(<a:prstGeom prst="roundRect">[\\s\\S]*?</a:prstGeom>)`
-      );
-      xml = xml.replace(shapePattern, (_match, before, geometry) => {
-        const adjusted = geometry.replace(/<a:avLst>[\s\S]*?<\/a:avLst>/, `<a:avLst><a:gd name="adj" fmla="val ${patch.adjustment}"/></a:avLst>`);
-        return `${before}${adjusted}`;
-      });
-    }
-    zip.file(slidePath, xml);
-  }
-  await writeFile(pptxPath, await zip.generateAsync({ type: "nodebuffer" }));
-}
-
-async function patchTextCaps(pptxPath, textCapPatches) {
-  if (!textCapPatches.some((slide) => slide.length > 0)) return;
-  const zip = await JSZip.loadAsync(await readFile(pptxPath));
-  for (const [slideIndex, patches] of textCapPatches.entries()) {
-    if (patches.length === 0) continue;
-    const slidePath = `ppt/slides/slide${slideIndex + 1}.xml`;
-    const file = zip.file(slidePath);
-    if (!file) continue;
-    let xml = await file.async("string");
-    for (const patch of patches) {
-      if (patch.cap !== "small") continue;
-      const name = xmlEscape(patch.id);
-      const textShapePattern = new RegExp(
-        `(<p:sp><p:nvSpPr><p:cNvPr[^>]*name="${name}"[\\s\\S]*?<p:txBody>)([\\s\\S]*?)(</p:txBody>)`
-      );
-      xml = xml.replace(textShapePattern, (_match, before, body, after) => {
-        const patchedBody = body.replace(/<(a:(?:rPr|endParaRPr))\b(?![^>]*\bcap=)([^>]*)>/g, '<$1 cap="small"$2>');
-        return `${before}${patchedBody}${after}`;
-      });
-    }
-    zip.file(slidePath, xml);
-  }
-  await writeFile(pptxPath, await zip.generateAsync({ type: "nodebuffer" }));
-}
-
-async function patchTextIndents(pptxPath, textIndentPatches) {
-  if (!textIndentPatches.some((slide) => slide.length > 0)) return;
-  const zip = await JSZip.loadAsync(await readFile(pptxPath));
-  for (const [slideIndex, patches] of textIndentPatches.entries()) {
-    if (patches.length === 0) continue;
-    const slidePath = `ppt/slides/slide${slideIndex + 1}.xml`;
-    const file = zip.file(slidePath);
-    if (!file) continue;
-    let xml = await file.async("string");
-    for (const patch of patches) {
-      const indent = inchesToEmu(patch.firstLineIndent);
-      if (indent === null) continue;
-      const name = xmlEscape(patch.id);
-      const textShapePattern = new RegExp(
-        `(<p:sp><p:nvSpPr><p:cNvPr[^>]*name="${name}"[\\s\\S]*?<p:txBody>)([\\s\\S]*?)(</p:txBody>)`
-      );
-      xml = xml.replace(textShapePattern, (_match, before, body, after) => {
-        const patchedBody = body.replace(/<a:pPr\b([^>]*)>/g, (_pPr, attrs) => {
-          const withoutIndent = attrs.replace(/\sindent="[^"]*"/g, "");
-          return `<a:pPr${withoutIndent} indent="${indent}">`;
-        });
-        return `${before}${patchedBody}${after}`;
-      });
-    }
-    zip.file(slidePath, xml);
-  }
-  await writeFile(pptxPath, await zip.generateAsync({ type: "nodebuffer" }));
-}
-
-async function patchTextDirections(pptxPath, textDirectionPatches) {
-  if (!textDirectionPatches.some((slide) => slide.length > 0)) return;
-  const zip = await JSZip.loadAsync(await readFile(pptxPath));
-  for (const [slideIndex, patches] of textDirectionPatches.entries()) {
-    if (patches.length === 0) continue;
-    const slidePath = `ppt/slides/slide${slideIndex + 1}.xml`;
-    const file = zip.file(slidePath);
-    if (!file) continue;
-    let xml = await file.async("string");
-    for (const patch of patches) {
-      if (patch.textDirection !== "vertical") continue;
-      const name = xmlEscape(patch.id);
-      const textShapePattern = new RegExp(
-        `(<p:sp><p:nvSpPr><p:cNvPr[^>]*name="${name}"[\\s\\S]*?<p:txBody>)([\\s\\S]*?)(</p:txBody>)`
-      );
-      xml = xml.replace(textShapePattern, (_match, before, body, after) => {
-        const patchedBody = body.replace(/<a:bodyPr\b([^>]*)>/, (_bodyPr, attrs) => {
-          const withoutVert = attrs.replace(/\svert="[^"]*"/g, "");
-          return `<a:bodyPr${withoutVert} vert="vert">`;
-        });
-        return `${before}${patchedBody}${after}`;
-      });
-    }
-    zip.file(slidePath, xml);
-  }
-  await writeFile(pptxPath, await zip.generateAsync({ type: "nodebuffer" }));
-}
-
-async function patchTextRtl(pptxPath, textRtlPatches) {
-  if (!textRtlPatches.some((slide) => slide.length > 0)) return;
-  const zip = await JSZip.loadAsync(await readFile(pptxPath));
-  for (const [slideIndex, patches] of textRtlPatches.entries()) {
-    if (patches.length === 0) continue;
-    const slidePath = `ppt/slides/slide${slideIndex + 1}.xml`;
-    const file = zip.file(slidePath);
-    if (!file) continue;
-    let xml = await file.async("string");
-    for (const patch of patches) {
-      if (!patch.rtl) continue;
-      const name = xmlEscape(patch.id);
-      const textShapePattern = new RegExp(
-        `(<p:sp><p:nvSpPr><p:cNvPr[^>]*name="${name}"[\\s\\S]*?<p:txBody>)([\\s\\S]*?)(</p:txBody>)`
-      );
-      xml = xml.replace(textShapePattern, (_match, before, body, after) => {
-        const patchedBody = body.replace(/<a:pPr\b([^>]*)>/g, (_pPr, attrs) => {
-          const withoutRtl = attrs.replace(/\srtl="[^"]*"/g, "");
-          return `<a:pPr${withoutRtl} rtl="1">`;
-        });
-        return `${before}${patchedBody}${after}`;
-      });
-    }
-    zip.file(slidePath, xml);
-  }
-  await writeFile(pptxPath, await zip.generateAsync({ type: "nodebuffer" }));
-}
-
 function textStrokeXml(stroke) {
   if (!stroke || typeof stroke !== "object") return null;
   const width = pointsToEmu(stroke.width);
@@ -563,33 +330,25 @@ function textStrokeXml(stroke) {
   return `<a:ln w="${width}"><a:solidFill>${colorXml}</a:solidFill></a:ln>`;
 }
 
-async function patchTextStrokes(pptxPath, textStrokePatches) {
-  if (!textStrokePatches.some((slide) => slide.length > 0)) return;
-  const zip = await JSZip.loadAsync(await readFile(pptxPath));
-  for (const [slideIndex, patches] of textStrokePatches.entries()) {
-    if (patches.length === 0) continue;
-    const slidePath = `ppt/slides/slide${slideIndex + 1}.xml`;
-    const file = zip.file(slidePath);
-    if (!file) continue;
-    let xml = await file.async("string");
-    for (const patch of patches) {
-      const lineXml = textStrokeXml(patch.textStroke);
-      if (!lineXml) continue;
-      const name = xmlEscape(patch.id);
-      const textShapePattern = new RegExp(
-        `(<p:sp><p:nvSpPr><p:cNvPr[^>]*name="${name}"[\\s\\S]*?<p:txBody>)([\\s\\S]*?)(</p:txBody>)`
-      );
-      xml = xml.replace(textShapePattern, (_match, before, body, after) => {
-        const patchedBody = body.replace(/<a:rPr\b([^>]*)>([\s\S]*?)<\/a:rPr>/g, (_rPr, attrs, inner) => {
-          const cleanedInner = inner.replace(/<a:ln\b[\s\S]*?<\/a:ln>/g, "");
-          return `<a:rPr${attrs}>${lineXml}${cleanedInner}</a:rPr>`;
-        });
-        return `${before}${patchedBody}${after}`;
-      });
-    }
-    zip.file(slidePath, xml);
+function objectPatch(element, design) {
+  const { id, type, customGeometry } = element;
+  const style = element.style ?? {};
+  if (customGeometry && (!id || type !== "shape")) throw new Error("custom geometry requires a stable shape identity");
+  if (!id) return;
+  if (type === "line" && element.connector) return { connector: true };
+  if (type === "image" && IMAGE_SHAPES.has(element.imageShape)) return { image: element.imageShape };
+  if (type === "shape") {
+    const gradient = gradientFillXml(style.gradient);
+    const radius = ["roundRect", "pill"].includes(element.shape)
+      ? roundRectAdjustment(element, componentStyle(element, design)) : null;
+    if (gradient || radius !== null || customGeometry) return { gradient, radius, customGeometry };
   }
-  await writeFile(pptxPath, await zip.generateAsync({ type: "nodebuffer" }));
+  if (type === "text") {
+    const indent = inchesToEmu(style.firstLineIndent), stroke = textStrokeXml(style.textStroke);
+    const vertical = style.textDirection === "vertical", rich = element.runs?.length > 1;
+    if (style.smallCaps || indent !== null || vertical || style.rtl || stroke || rich)
+      return { text: true, smallCaps: style.smallCaps, indent, vertical, rtl: style.rtl, stroke, rich };
+  }
 }
 
 export function normalizeLineGeometry(element) {
@@ -1045,89 +804,34 @@ async function main() {
   pptx.layout = "CUSTOM_WIDE";
 
   const countersBySlide = [];
-  const gradientPatches = [];
-  const connectorPatches = [];
-  const backgroundGradientPatches = [];
-  const imageShapePatches = [];
-  const roundRectPatches = [];
-  const textCapPatches = [];
-  const textIndentPatches = [];
-  const textDirectionPatches = [];
-  const textRtlPatches = [];
-  const textStrokePatches = [];
-  for (const sourceSlide of manifest.slides) {
+  const grouped = new Set(validateGroupManifest(manifest).map(({ slide }) => slide));
+  const transforms = new Map();
+  for (const [index, sourceSlide] of manifest.slides.entries()) {
     const slide = pptx.addSlide();
     if (typeof sourceSlide.notes === "string" && sourceSlide.notes.trim()) {
       slide.addNotes(sourceSlide.notes);
     }
     const counters = { text: 0, shape: 0, image: 0, table: 0, vectorPreserved: 0, rasterFallback: 0 };
     addBackground(slide, sourceSlide.background, manifest, design, baseDir);
-    backgroundGradientPatches.push(sourceSlide.background?.type === "gradient" ? sourceSlide.background.gradient : null);
-    const renderableElements = expandRenderableElements(sourceSlide.elements ?? []);
-    gradientPatches.push(
-      renderableElements
-        .filter((element) => element.type === "shape" && element.style?.gradient)
-        .map((element) => ({ id: element.id, gradient: element.style.gradient }))
-    );
-    connectorPatches.push(
-      renderableElements
-        .filter((element) => element.type === "line" && element.id && element.connector)
-        .map((element) => element.id)
-    );
-    imageShapePatches.push(
-      renderableElements
-        .filter((element) => element.type === "image" && element.id && IMAGE_SHAPES.has(element.imageShape))
-        .map((element) => ({ id: element.id, imageShape: element.imageShape }))
-    );
-    roundRectPatches.push(
-      renderableElements
-        .filter((element) => element.type === "shape" && ["roundRect", "pill"].includes(element.shape) && element.id)
-        .map((element) => ({ id: element.id, adjustment: roundRectAdjustment(element, componentStyle(element, design)) }))
-        .filter((patch) => patch.adjustment !== null)
-    );
-    textCapPatches.push(
-      renderableElements
-        .filter((element) => element.type === "text" && element.id && element.style?.smallCaps)
-        .map((element) => ({ id: element.id, cap: "small" }))
-    );
-    textIndentPatches.push(
-      renderableElements
-        .filter((element) => element.type === "text" && element.id && Number.isFinite(Number(element.style?.firstLineIndent)))
-        .map((element) => ({ id: element.id, firstLineIndent: Number(element.style.firstLineIndent) }))
-    );
-    textDirectionPatches.push(
-      renderableElements
-        .filter((element) => element.type === "text" && element.id && element.style?.textDirection)
-        .map((element) => ({ id: element.id, textDirection: element.style.textDirection }))
-    );
-    textRtlPatches.push(
-      renderableElements
-        .filter((element) => element.type === "text" && element.id && element.style?.rtl)
-        .map((element) => ({ id: element.id, rtl: true }))
-    );
-    textStrokePatches.push(
-      renderableElements
-        .filter((element) => element.type === "text" && element.id && element.style?.textStroke)
-        .map((element) => ({ id: element.id, textStroke: element.style.textStroke }))
-    );
-    for (const element of renderableElements) renderElement(slide, element, design, baseDir, counters, manifest.assets, manifest.deck.language);
+    const gradient = sourceSlide.background?.type === "gradient" ? gradientFillXml(sourceSlide.background.gradient) : null;
+    const patches = new Map();
+    for (const element of expandRenderableElements(sourceSlide.elements ?? [])) {
+      const patch = objectPatch(element, design);
+      if (patch) patches.set(escapeXml(element.id), patch);
+      renderElement(slide, element, design, baseDir, counters, manifest.assets, manifest.deck.language);
+    }
+    if (patches.size || gradient || grouped.has(sourceSlide)) {
+      transforms.set(index, xml => patchSlide(xml, sourceSlide, patches, gradient));
+    }
     countersBySlide.push(counters);
   }
 
-  await pptx.writeFile({ fileName: outputPath });
-  await patchGradientFills(outputPath, gradientPatches);
-  await patchConnectorShapes(outputPath, connectorPatches);
-  await patchBackgroundGradientFills(outputPath, backgroundGradientPatches);
-  await patchImageShapes(outputPath, imageShapePatches);
-  await patchRoundRectAdjustments(outputPath, roundRectPatches);
-  await patchTextCaps(outputPath, textCapPatches);
-  await patchTextIndents(outputPath, textIndentPatches);
-  await patchTextDirections(outputPath, textDirectionPatches);
-  await patchTextRtl(outputPath, textRtlPatches);
-  await patchTextStrokes(outputPath, textStrokePatches);
-  const customPaths = manifest.slides.map(slide => expandRenderableElements(slide.elements ?? []).filter(e=>e.customGeometry).map(e=>({id:e.id,customGeometry:e.customGeometry})));
-  if (customPaths.some(entries=>entries.length)) await runOoxmlTool("patch-paths",outputPath,customPaths);
-  await applyPptxGroups(outputPath, manifest);
+  if (transforms.size) {
+    const bytes = await pptx.write({ outputType: "nodebuffer" });
+    await rewriteSlides(bytes, outputPath, transforms);
+  } else {
+    await pptx.writeFile({ fileName: outputPath });
+  }
   const editabilityCounter = aggregateCounters(countersBySlide);
   const fontNames = collectFontNames(manifest, design).map((requested) => ({
     element: "design-tokens",

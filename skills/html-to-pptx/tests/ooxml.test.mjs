@@ -53,3 +53,52 @@ it("verifies multiple tables, chart caches and their workbook together without r
   expect(bad.chartData[0].errors).toEqual(["workbook-values"]);
   expect(bad.summary.blocked).toBe(true);
 });
+
+it("combines object patches before grouping and keeps similar names and other slides independent", async () => {
+  const gradient = { type: "linear", angle: 45, stops: [
+    { position: 0, color: "#112233" }, { position: 100, color: "#334455" }
+  ] };
+  const box = { x: 0.2, y: 0.2, w: 4, h: 1 };
+  const elements = [
+    { ...box, type: "shape", shape: "roundRect", id: "cardX1" },
+    { ...box, type: "shape", shape: "roundRect", id: "card.1", style: { gradient, borderRadius: 16 } },
+    { ...box, type: "text", id: "title", text: "ALPHA", runs: [{ text: "AL" }, { text: "PHA" }],
+      style: { fontSize: 14, smallCaps: true, textDirection: "vertical", rtl: true,
+        firstLineIndent: 0.15, textStroke: { width: 1.5, color: "#CC2244" } } },
+    { ...box, type: "line", id: "edge", connector: { route: "orthogonal" } },
+    { ...box, type: "shape", shape: "rect", id: "curve", customGeometry: [
+      { kind: "move", points: [{ x: 0.0000025, y: 0.0000035 }] },
+      { kind: "line", points: [{ x: -0.0000025, y: -0.0000035 }] },
+      { kind: "close", points: [] }
+    ] },
+    { ...box, type: "group", id: "group", children: ["card.1", "title", "edge", "curve"] }
+  ];
+  const { zip } = await render([
+    { id: "one", elements, background: { type: "gradient", gradient } },
+    { id: "two", elements: [{ ...box, id: "card.1", type: "shape", shape: "rect" }] }
+  ]);
+  const xml = await zip.file("ppt/slides/slide1.xml").async("string");
+  const [before, group] = xml.split("<p:grpSp>");
+  expect(before).toContain("<p:bg><p:bgPr><a:gradFill");
+  expect(before).toContain('name="cardX1"');
+  expect(before.slice(before.indexOf("<p:spTree>"))).not.toMatch(/<a:gradFill|name="adj"/);
+  expect(group).toContain('name="adj" fmla="val 16667"');
+  expect(group).toContain("<a:gradFill");
+  expect(group).toContain("<p:cxnSp>");
+  expect(group).toContain('<a:moveTo><a:pt x="2" y="4"/></a:moveTo>');
+  expect(group).toContain('<a:lnTo><a:pt x="-2" y="-4"/></a:lnTo>');
+  expect(group).toContain('vert="vert"');
+  expect(group).toContain('indent="137160" rtl="1"');
+  expect(group.match(/<a:pPr\b/g)).toHaveLength(1);
+  expect(group.match(/<a:rPr cap="small"/g)).toHaveLength(2);
+  expect(group.slice(0, group.indexOf("</p:txBody>")).match(/<a:ln w="19050"/g)).toHaveLength(2);
+  expect(await zip.file("ppt/slides/slide2.xml").async("string")).not.toMatch(/<a:gradFill|<p:grpSp>/);
+});
+
+it("rejects invalid custom paths without injecting untrusted markup", async () => {
+  const shape = { type: "shape", id: "curve", x: 1, y: 1, w: 1, h: 1, shape: "rect" };
+  for (const command of [{ kind: "__proto__", points: [] }, { kind: "move", points: [{ x: '"', y: 0 }] }]) {
+    await expect(render([{ id: "s", elements: [{ ...shape, customGeometry: [command] }] }]))
+      .rejects.toThrow("invalid custom path");
+  }
+});

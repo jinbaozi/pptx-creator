@@ -1,6 +1,6 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import JSZip from "jszip";
+import { rewriteSlides } from "./ooxml-tools.mjs";
 import { isNativeChartElement } from "./chart-renderer.mjs";
 
 export const EMU_PER_INCH = 914400;
@@ -9,7 +9,7 @@ function fail(message) {
   throw new Error(`invalid group manifest: ${message}`);
 }
 
-function escapeXml(value) {
+export function escapeXml(value) {
   return String(value ?? "")
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
@@ -112,7 +112,7 @@ function groupXml(group, children, objectId) {
   return `<p:grpSp><p:nvGrpSpPr><p:cNvPr id="${objectId}" name="${name}"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="${x}" y="${y}"/><a:ext cx="${w}" cy="${h}"/><a:chOff x="${x}" y="${y}"/><a:chExt cx="${w}" cy="${h}"/></a:xfrm></p:grpSpPr>${children.join("")}</p:grpSp>`;
 }
 
-function applyGroupsToSlideXml(xml, slide, objectId) {
+export function applyGroupsToSlideXml(xml, slide) {
   const groups = groupElements(slide);
   if (groups.length === 0) return xml;
   const parsed = topLevelObjects(xml);
@@ -144,7 +144,8 @@ function applyGroupsToSlideXml(xml, slide, objectId) {
   }
   const planAt = new Map(plans.map((plan) => [plan.first, plan]));
   const memberIndices = new Set(plans.flatMap((plan) => plan.members.map((object) => parsed.objects.indexOf(object))));
-  let nextId = objectId;
+  // IDs are scoped to the concrete slide tree, including charts and pictures.
+  let nextId = nextObjectId(xml);
   const replacements = [];
   for (const [index, object] of parsed.objects.entries()) {
     if (planAt.has(index)) {
@@ -165,20 +166,10 @@ function applyGroupsToSlideXml(xml, slide, objectId) {
 export async function applyPptxGroups(pptxPath, manifest) {
   const groups = validateGroupManifest(manifest);
   if (groups.length === 0) return { groups: 0 };
-  const zip = await JSZip.loadAsync(await readFile(resolve(pptxPath)));
-  for (const [slideIndex, slide] of (manifest.slides ?? []).entries()) {
-    if (groupElements(slide).length === 0) continue;
-    const path = `ppt/slides/slide${slideIndex + 1}.xml`;
-    const file = zip.file(path);
-    if (!file) fail(`slide ${slide.id} is missing ${path}`);
-    const xml = await file.async("string");
-    // Object IDs are scoped to each slide tree. Allocate from the concrete
-    // slide XML so a later slide with a higher existing ID cannot collide with
-    // its own group cNvPr IDs.
-    const objectId = nextObjectId(xml);
-    const updated = applyGroupsToSlideXml(xml, slide, objectId);
-    zip.file(path, updated);
+  const transforms = new Map();
+  for (const [index, slide] of manifest.slides.entries()) {
+    if (groupElements(slide).length) transforms.set(index, xml => applyGroupsToSlideXml(xml, slide));
   }
-  await writeFile(resolve(pptxPath), await zip.generateAsync({ type: "nodebuffer" }));
+  await rewriteSlides(await readFile(resolve(pptxPath)), resolve(pptxPath), transforms);
   return { groups: groups.length };
 }
