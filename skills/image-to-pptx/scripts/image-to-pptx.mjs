@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
 import { execFile } from "node:child_process";
 import {
   access,
@@ -45,7 +46,9 @@ async function exists(path) {
 }
 
 async function digest(path) {
-  return createHash("sha256").update(await readFile(path)).digest("hex");
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(path)) hash.update(chunk);
+  return hash.digest("hex");
 }
 
 export async function validatePublishedReference(output, reference, label) {
@@ -89,26 +92,13 @@ function relativeTo(root, path) {
   return resolve(path).slice(resolve(root).length + 1).replaceAll("\\", "/");
 }
 
-async function atomicCopyFile(source, target) {
+async function atomicCopy(source, target) {
   const temporary = `${target}.tmp-${process.pid}-${Date.now()}`;
-  await copyFile(source, temporary);
   try {
+    await cp(source, temporary, { recursive: true, force: false, errorOnExist: true });
     await rename(temporary, target);
-  } catch (error) {
-    await rm(temporary, { force: true }).catch(() => {});
-    throw error;
-  }
-}
-
-async function atomicCopyDirectory(source, target) {
-  const temporary = `${target}.tmp-${process.pid}-${Date.now()}`;
-  await rm(temporary, { recursive: true, force: true });
-  await cp(source, temporary, { recursive: true });
-  try {
-    await rename(temporary, target);
-  } catch (error) {
-    await rm(temporary, { recursive: true, force: true }).catch(() => {});
-    throw error;
+  } finally {
+    await rm(temporary, { recursive: true, force: true });
   }
 }
 
@@ -182,9 +172,14 @@ async function diagnoseFonts(analysis) {
 
 async function pythonCommand() {
   const command = process.env.IMAGE_TO_PPTX_PYTHON || "python3";
-  await run(command, ["-c", "import PIL,pytesseract"], { code: "E_OCR_RUNTIME" });
-  await run(command, ["-c", "import numpy,skimage"], { code: "E_VISUAL_RUNTIME" });
-  await run(command, ["-c", "import fontTools"], { code: "E_FONT_RUNTIME" });
+  // Discover dependencies once. Their actual imports run in the owning steps.
+  const { stdout } = await run(command, ["-c", "import importlib.util as u,sys; print(' '.join(m for m in sys.argv[1:] if not u.find_spec(m)))",
+    "PIL", "pytesseract", "numpy", "skimage", "fontTools"], { code: "E_OCR_RUNTIME" });
+  const missing = stdout.trim();
+  if (missing) {
+    const kind = /PIL|pytesseract/.test(missing) ? "OCR" : /numpy|skimage/.test(missing) ? "VISUAL" : "FONT";
+    throw cliError(`E_${kind}_RUNTIME`, `Missing Python modules: ${missing}`);
+  }
   return command;
 }
 
@@ -545,7 +540,7 @@ async function runCandidate({ python, output, analysis, iteration, attemptId = S
   if (iteration > 0) {
     candidateAnalysis = await rebuildReconstructionPlan({ python, output, analysisPath, analysis, iteration: attemptId });
   } else {
-    await writeFile(analysisPath, `${JSON.stringify(candidateAnalysis, null, 2)}\n`);
+    await copyFile(join(output, "analysis.json"), analysisPath);
   }
   // Initial analysis and every rebuilt trial must independently pass both checks.
   const inventory = await validateFontInventory(output, candidateAnalysis, { fontInventory: candidateAnalysis.fontInventoryRef });
@@ -711,8 +706,8 @@ async function publishRun({ output, best, history, maxRepairs, htmlPackage }) {
   const previewPath = join(output, previewName);
   // Publish the candidate and its preview as complete filesystem entries. A
   // partially copied final must never be observable as a delivery artifact.
-  await atomicCopyFile(best.pptxPath, pptxPath);
-  await atomicCopyDirectory(best.previewDir, previewPath);
+  await atomicCopy(best.pptxPath, pptxPath);
+  await atomicCopy(best.previewDir, previewPath);
   await copyFile(join(best.attempt, "slide-ir.json"), join(output, "slide-ir.json"));
   await copyFile(best.analysisPath, join(output, "analysis.json"));
   await copyFile(best.visualPath, join(output, "reports", "visual-report.json"));
@@ -913,9 +908,11 @@ async function publishRun({ output, best, history, maxRepairs, htmlPackage }) {
   const artifacts = (await allFiles(output))
     .filter((path) => path !== "run.json" && path !== "failure.json");
   const indexed = [];
-  for (const artifact of artifacts) {
-    const path = join(output, artifact);
-    indexed.push({ path: artifact, sha256: await digest(path), bytes: (await stat(path)).size });
+  for (let i = 0; i < artifacts.length; i += 8) {
+    indexed.push(...await Promise.all(artifacts.slice(i, i + 8).map(async artifact => {
+      const path = join(output, artifact);
+      return { path: artifact, sha256: await digest(path), bytes: (await stat(path)).size };
+    })));
   }
   const runIndex = {
     version: "1.0.0",
