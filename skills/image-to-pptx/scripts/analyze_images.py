@@ -505,19 +505,42 @@ def edge_background(image: Image.Image) -> tuple[int, int, int]:
 
 
 def foreground_color(image: Image.Image, box: Box) -> str:
+    """Estimate stroke colour from high-contrast pixels inside an OCR box."""
+    box = box.clamp(*image.size)
     crop = image.crop((box.x, box.y, box.right, box.bottom))
     colors = crop.getcolors(maxcolors=max(1, box.area)) or []
-    if not colors:
-        return "#172033"
-    ordered = sorted(colors, reverse=True)
-    background = ordered[0][1]
-    candidates = [
-        (frequency, color)
-        for frequency, color in ordered[1:]
-        if color_distance(color, background) >= 55
-    ]
-    selected = max(candidates, default=(0, (23, 32, 51)))[1]
-    return rgb_hex(selected)
+    # Bold labels can cover most of a tight OCR box. The adjacent ring still
+    # samples the background in that case, including on inverted cards.
+    outer = box.expand(2, image.width, image.height)
+    ring = Counter()
+    for strip in ((outer.x, outer.y, outer.right, box.y), (outer.x, box.bottom, outer.right, outer.bottom),
+                  (outer.x, box.y, box.x, box.bottom), (box.right, box.y, outer.right, box.bottom)):
+        ring.update(image.crop(strip).getdata())
+    # Text can cross a chart bar. Both the bar and the surface beside it
+    # remain background if each occupies a substantial part of the ring.
+    threshold = max(1, (outer.area - box.area) * 0.08)
+    backgrounds = [color for color, n in ring.items() if n >= threshold]
+    if not backgrounds:
+        backgrounds = [_local_background(image, box, margin=2)]
+    ranked = sorted(((min(math.dist(color, bg) for bg in backgrounds), n, color)
+                     for n, color in colors), reverse=True)
+    # On a multicolour surface, a common solid stroke is more reliable
+    # than an isolated edge pixel at equal distance from both backgrounds.
+    if len(backgrounds) > 1:
+        count, solid = max(((n, color) for d, n, color in ranked if d >= 55), default=(0, None))
+        if count >= max(1, box.area * 0.05):
+            return rgb_hex(solid)
+    # Antialiasing can make a pale intermediate shade the most frequent one.
+    # Skip isolated contrast outliers but return a real source pixel.
+    visible = sum(n for d, n, _ in ranked if d >= 18)
+    remaining = max(1, round(min(box.area * 0.005, visible * 0.05)))
+    for contrast, count, color in ranked:
+        if contrast < 18:
+            break
+        remaining -= count
+        if remaining <= 0:
+            return rgb_hex(color)
+    return "#172033"
 
 
 class OcrProvider:
