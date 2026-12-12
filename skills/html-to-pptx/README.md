@@ -47,3 +47,5 @@ node scripts/convert.mjs ./input.html ./output --quality-profile replica-strict
 每次导出候选都在 `evidence/attempt-N/` 留下当次的 `slide-ir.json`。输出目录的同名文件对应最后一次尝试。可在 `qa-report.json` 的 `slideIR` 中核对内容摘要、阶段、节点绑定及缺少的字体，用 `meta.parentSha256` 追溯上一次尝试。摘要按规范化 JSON 计算，直接对缩进后的文件做哈希会得到不同值。
 
 快照保存 CSS 像素坐标、原生对象内容与本地素材索引。导出时仍需本次转换的 Office 对象选项及素材文件，CLI 接受 HTML、目录或协议包。复杂滤镜和裁剪可在局部以 3 倍分辨率采样（288 DPI）。能安全分离的文字单独生成原生文本框，核查时请同时查看局部差异和来源文字审计。
+
+默认档记录 `gates.contentCorrectness`，允许保留经审核的局部图片替代。要求来源文字和对象审计全部通过时，使用 `--quality-profile replica-strict`。整页比图在 6 页起按页并行，最多同时核对 3 页，组件比图仍按输入顺序执行。单独运行 `scripts/compare-deck.py` 时可加 `--workers 1` 复核串行结果。

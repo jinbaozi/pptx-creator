@@ -14,7 +14,9 @@ import argparse
 import hashlib
 import json
 import math
+import os
 import re
+from functools import partial
 from pathlib import Path
 from typing import Iterable
 
@@ -332,6 +334,8 @@ def main() -> None:
     parser.add_argument("--bad-pixel-threshold", type=float, default=DEFAULT_BAD_PIXEL_THRESHOLD)
     parser.add_argument("--bad-pixel-ratio", type=float, default=DEFAULT_BAD_PIXEL_RATIO)
     parser.add_argument("--tile-size", type=int, default=DEFAULT_TILE_SIZE)
+    parser.add_argument("--workers", type=int, choices=(1, 2, 3), default=3,
+                        help="Maximum page comparison workers. Set to 1 for serial verification.")
     args = parser.parse_args()
     if args.threshold < 0 or args.ssim_threshold < 0 or args.ssim_threshold > 1 or args.component_ssim_threshold is not None and (args.component_ssim_threshold < 0 or args.component_ssim_threshold > 1):
         raise SystemExit("thresholds must be non-negative and SSIM must be within 0..1")
@@ -359,16 +363,18 @@ def main() -> None:
 
     diff_dir = args.output.parent / "visual-diff"
     diff_dir.mkdir(parents=True, exist_ok=True)
-    slides = [
-        compare(
-            source,
-            candidate,
-            diff_dir / f"slide-{index + 1:03d}.png",
-            tile_size=args.tile_size,
-            bad_pixel_threshold=args.bad_pixel_threshold,
-        )
-        for index, (source, candidate) in enumerate(zip(source_paths, render_paths))
-    ]
+    compare_page = partial(compare, tile_size=args.tile_size, bad_pixel_threshold=args.bad_pixel_threshold)
+    diffs = [diff_dir / f"slide-{i + 1:03d}.png" for i in range(len(source_paths))]
+    jobs = source_paths, render_paths, diffs
+    # Send paths, never decoded images. Ordered map preserves page IDs and
+    # first-tie selection. Small decks avoid interpreter startup overhead.
+    workers = min(args.workers, os.cpu_count() or 1, len(source_paths) // 3)
+    if workers > 1:
+        from concurrent.futures import ProcessPoolExecutor
+        with ProcessPoolExecutor(max_workers=workers) as pool:
+            slides = list(pool.map(compare_page, *jobs))
+    else:
+        slides = list(map(compare_page, *jobs))
     size_match = all(slide["sizeMatch"] for slide in slides)
     available = [slide for slide in slides if slide["sizeMatch"]]
     maximum = max((slide["meanAbsChannelDiff"] for slide in available), default=None)

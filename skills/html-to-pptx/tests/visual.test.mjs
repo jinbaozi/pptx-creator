@@ -260,3 +260,25 @@ describe("HTML -> editable PPTX visual proof", () => {
     await expect(access(join(output,"final.pptx"))).rejects.toBeDefined();
   });
 });
+
+visualIt("matches serial reports and diff images exactly across concurrent pages", async () => {
+  const root = await mkdtemp(join(tmpdir(), "compare-pages-"));
+  const source = join(root, "source"), render = join(root, "render"), out = join(root, "out.json");
+  try {
+    await Promise.all([mkdir(source), mkdir(render)]);
+    for (let i = 1; i <= 9; i++) {
+      await writeFile(join(source, `page-${i}.png`), Buffer.from(RED_2X2, "base64"));
+      await writeFile(join(render, `slide-${i}.png`), Buffer.from(i % 2 ? RED_2X2 : NEAR_RED_2X2, "base64"));
+    }
+    async function run(workers) {
+      await execFileAsync(PYTHON, [resolve("scripts/compare-deck.py"), source, render, out, "--workers", workers]);
+      const report = await readFile(out, "utf8");
+      const diffs = await Promise.all(JSON.parse(report).slides.map(s => readFile(s.diff)));
+      await rm(join(root, "visual-diff"), { recursive: true });
+      return { report, diffs };
+    }
+    expect(await run("3")).toEqual(await run("1"));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
