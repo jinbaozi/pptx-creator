@@ -120,6 +120,33 @@ const slideNotes = slide => slide.notes ?? "";
 const visualBox = (object) =>
   object.type === "text" ? object.renderBox ?? object.pixelBox : object.pixelBox;
 
+// An OCR box includes leading above and below the glyphs. Place the browser's
+// first baseline at the solver's measured pitch, preserving the original box
+// for CSS and the translated bounds for the package and overlap checks.
+function placeOcrText(object, size) {
+  const { style, fontSolver, renderBox, metadata, text } = object;
+  const lines = fontSolver?.layout?.lineBreaks;
+  if (object.type !== "text" || object.runs?.length || !renderBox || !style || typeof text !== "string"
+      || !Array.isArray(lines) || !lines.length
+      || lines.join("").replace(/\s+/gu, "") !== text.replace(/\s+/gu, "")) return object;
+  if (lines.length > 1) return { ...object, text: lines.join("\n"), style: { ...style, wrap: false } };
+  if (!(style.lineSpacingPt > 0 && style.fontSizePt > 0 && style.valign === "top")) return object;
+  // With 0.2 em reserved below the Office baseline, a 1.1 em pitch
+  // places it at 0.9 em. Translate the line by the remaining measured lead.
+  const lineHeight = 1.1;
+  const dx = style.align === "left" ? -Number(metadata?.inkOriginOffsetPx || 0) : 0;
+  const dy = (style.lineSpacingPt - lineHeight * style.fontSizePt) * 96 / 72;
+  const x = Math.max(0, Math.min(renderBox.x + dx, size.widthPx - renderBox.w));
+  const y = Math.max(0, Math.min(renderBox.y + dy, size.heightPx - renderBox.h));
+  // The solver records a wide gap only when it matches one more space advance.
+  const wideGaps = metadata?.wordSpacingPt > 0 && !text.includes("  ");
+  return {
+    ...object, text: wideGaps ? text.replaceAll(" ", "  ") : text,
+    renderBox: { ...renderBox, x, y }, cssOrigin: renderBox,
+    style: { ...style, lineHeight, wrap: false, charSpacingPt: wideGaps ? 0 : style.charSpacingPt }
+  };
+}
+
 function containedHigherObjectIds(shape, slide) {
   const container = visualBox(shape);
   if (!container || !(container.w > 0) || !(container.h > 0)) return [];
@@ -140,7 +167,7 @@ function containedHigherObjectIds(shape, slide) {
 }
 
 function styleFor(object) {
-  const box = visualBox(object);
+  const box = object.cssOrigin ?? visualBox(object);
   const common = `left:${box.x}px;top:${box.y}px;width:${box.w}px;height:${box.h}px;z-index:${object.z};`;
   if (object.type === "shape") {
     const radius = object.shape === "ellipse"
@@ -162,9 +189,18 @@ function styleFor(object) {
   }
   if (object.type === "text") {
     const style = object.style ?? {};
-    const wrap = style.wrap === false ? "nowrap" : "pre-wrap";
+    const wrap = style.wrap === false ? "pre" : "pre-wrap";
     const alignItems = ({ top: "flex-start", middle: "center", bottom: "flex-end" })[style.valign] ?? "center";
-    return `${common}font-family:${escapeHtml(style.fontFamily ?? "Arial")};font-size:${style.fontSizePt ?? 16}pt;color:${style.color ?? "#172033"};font-weight:${style.bold ? 700 : 400};font-style:${style.italic ? "italic" : "normal"};text-align:${style.align ?? "left"};line-height:${style.lineSpacing ?? 1.0};letter-spacing:${style.charSpacingPt ?? 0}pt;display:flex;align-items:${alignItems};white-space:${wrap};overflow:hidden;transform:rotate(${Number(object.rotation ?? style.rotation ?? 0)}deg);transform-origin:center;`;
+    const layout = object.cssOrigin ? "display:block" : `display:flex;align-items:${alignItems}`;
+    const angle = Number(object.rotation ?? style.rotation ?? 0);
+    const transforms = [];
+    if (object.cssOrigin) transforms.push(`translate(${object.renderBox.x - box.x}px,${object.renderBox.y - box.y}px)`);
+    if (angle) transforms.push(`rotate(${angle}deg)`);
+    // One Chromium layout unit compensates cumulative Latin advance rounding.
+    const spacing = object.cssOrigin && !style.charSpacingPt && !object.metadata?.wordSpacingPt && /^[ -~]+$/.test(object.text)
+      ? `${-1 / 64}px` : `${style.charSpacingPt ?? 0}pt`;
+    const lineHeight = style.lineHeight ?? style.lineSpacing ?? (style.lineHeightPt > 0 ? `${style.lineHeightPt}pt` : "1");
+    return `${common}font-family:${escapeHtml(style.fontFamily ?? "Arial")};font-size:${style.fontSizePt ?? 16}pt;color:${style.color ?? "#172033"};font-weight:${style.bold ? 700 : 400};font-style:${style.italic ? "italic" : "normal"};text-align:${style.align ?? "left"};line-height:${lineHeight};letter-spacing:${spacing};${layout};white-space:${wrap};overflow:hidden;transform:${transforms.join(" ") || "none"};transform-origin:center;`;
   }
   if (object.type === "image") {
     return `${common}object-fit:${object.crop ? "cover" : "fill"};opacity:${Number(object.opacity ?? 1)};transform:rotate(${Number(object.rotation ?? 0)}deg);transform-origin:center;`;
@@ -209,6 +245,7 @@ export async function buildHtmlPackage(analysisPath, qaPath, outputDir) {
   const analysis = JSON.parse(await readFile(resolve(analysisPath), "utf8"));
   const qa = JSON.parse(await readFile(resolve(qaPath), "utf8"));
   assertSemanticIds(analysis.slides);
+  for (const slide of analysis.slides) slide.objects = slide.objects.map(item => placeOcrText(item, analysis.deck.size));
   const packageRoot = dirname(resolve(analysisPath));
   const out = resolve(outputDir);
   await mkdir(join(out, "assets"), { recursive: true });
