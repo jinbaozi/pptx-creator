@@ -28,7 +28,7 @@ export function textPages(data) {
       collect(slide, root, "body");
     }
     if (!blocks.length) throw Error("no text at " + root);
-    return { id: slide.id ?? String(i + 1), writing_style: slide.writing_style ?? data.writing_style, blocks };
+    return { id: slide.id ?? String(i + 1), writing_style: slide.writing_style ?? data.designIntent?.writing_style ?? data.writing_style, blocks };
   });
 }
 

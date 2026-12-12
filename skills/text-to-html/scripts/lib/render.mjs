@@ -5,7 +5,7 @@ import { claimAttrs, claimText, componentAttrs, STATUS_LABELS } from "./componen
 import { renderDeckShell, renderSpeakerNotes } from "./deck-shell.mjs";
 import { analyzeNarrative } from "./narrative.mjs";
 import { analyzePagination } from "./pagination.mjs";
-import { canonicalPlanInputSha256, compilePlanForRender, validatePlan } from "./plan.mjs";
+import { canonicalPlanInputSha256, compilePlanForRender, planTheme, validatePlan } from "./plan.mjs";
 import {
   validateDesignIntent,
   validateProvenanceRecord,
@@ -27,7 +27,7 @@ import {
   skillRoot,
   writeJson
 } from "./utils.mjs";
-import { loadTheme, materializeThemeTokens, themeFingerprints } from "./themes.mjs";
+import { materializeThemeTokens, themeFingerprints } from "./themes.mjs";
 
 const TEXT_TO_HTML_EXTENSION = "pptx-creator.text-to-html/v2";
 
@@ -339,7 +339,7 @@ function licenseReport(assetRecords, theme) {
       id: theme.id,
       manifest: theme.paths.manifest,
       notice: theme.paths.notice,
-      fingerprints: themeFingerprints(theme)
+      fingerprints: theme.fingerprints ?? themeFingerprints(theme)
     },
     assets: assetRecords.map((asset) => ({
       id: asset.id,
@@ -533,7 +533,7 @@ export async function buildDeck(plan, planPath, outputDir, options = {}) {
   await mkdir(join(resolvedOutput, "assets"), { recursive: true });
   await mkdir(join(resolvedOutput, "qa"), { recursive: true });
 
-  const theme = loadTheme(plan.designIntent.themeId);
+  const theme = planTheme(plan);
   const tokens = materializeThemeTokens(theme, plan.designIntent.tokenOverrides);
   const localized = await localizeAssets({
     assets: plan.assets,

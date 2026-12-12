@@ -31,3 +31,28 @@ test("five draft designs compile alongside eight locked Plan themes", () => {
   assert.deepEqual(listThemes().map(t => t.tokenSha256), before);
   assert.throws(() => compileDesign("not-a-theme"), /unknown design/);
 });
+
+test("new plans use versioned designs, prior approvals stay bound to the same registry assets", async () => {
+  const { examplePlan } = await import("../helpers.mjs");
+  const { buildDesignLock, planTheme, validatePlan, scaffoldPlanFromSource } = await import("../../scripts/lib/plan.mjs");
+  const { irRenderer, registryRenderer } = await import("../../scripts/core/design-system/plan-theme.mjs");
+  const { plan } = await examplePlan();
+  assert.equal(buildDesignLock(plan).rendererVersion, registryRenderer);
+  assert.deepEqual(buildDesignLock(plan), plan.designIntent.lock);
+  plan.designIntent.writing_style = "engineering-spec";
+  await assert.rejects(() => validatePlan(plan), { code: "E_REVIEW_INVALIDATED" });
+  const draft = await scaffoldPlanFromSource("examples/minimal/input.md");
+  assert.equal(draft.designIntent.writing_style, "executive-brief");
+  assert.equal(draft.designIntent.themeId, "swiss-data");
+  for (const id of designIds) {
+    draft.designIntent.themeId = id;
+    draft.designIntent.lock = buildDesignLock(draft);
+    assert.equal(draft.designIntent.lock.rendererVersion, irRenderer);
+    assert.equal(planTheme(draft).design.theme.id, id);
+    await validatePlan(draft, { allowUnreviewed: true });
+  }
+  draft.slides[0].writing_style = "product-keynote";
+  await assert.rejects(() => validatePlan(draft, { allowUnreviewed: true }), { code: "E_REVIEW_INVALIDATED" });
+  draft.slides[0].writing_style = "unknown";
+  await assert.rejects(() => validatePlan(draft, { allowUnreviewed: true }), { code: "E_PLAN_SCHEMA" });
+});

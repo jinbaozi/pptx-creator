@@ -152,6 +152,7 @@
         "counterProposition": { "$ref": "#/$defs/shortText" },
         "mood": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/shortText" } },
         "referenceSignals": { "type": "array", "items": { "$ref": "#/$defs/shortText" } },
+        "writing_style": { "enum": ["executive-brief", "engineering-spec", "editorial-minimal", "product-keynote"] },
         "themeId": { "$ref": "#/$defs/id" },
         "compositionDiversity": { "enum": ["low", "medium", "high"] },
         "renderControls": {"type":"object","additionalProperties":false,"properties":{"shadows":{"type":"boolean"},"decoration":{"type":"boolean"},"imagePriority":{"type":"boolean"}}},
@@ -371,6 +372,7 @@
         "speakerNotes": { "type": "string", "minLength": 1, "maxLength": 2000 },
         "transitionPurpose": { "$ref": "#/$defs/shortText" },
         "evidence": { "$ref": "#/$defs/evidence" },
+        "writing_style": { "enum": ["executive-brief", "engineering-spec", "editorial-minimal", "product-keynote"] },
         "composition": {"type":"object","additionalProperties":false,"properties":{"allowedVariants":{"type":"array","minItems":1,"maxItems":3,"uniqueItems":true,"items":{"type":"string","minLength":1}},"alignment":{"enum":["start","center"]},"mainRegion":{"enum":["balanced","visual","text"]}}},
         "slots": { "$ref": "#/$defs/slots" }
       }

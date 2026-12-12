@@ -1,3 +1,5 @@
+import { compiledTheme, irRenderer, rendererFor } from "../core/design-system/plan-theme.mjs";
+import { policy } from "../core/writing-styles/lint.mjs";
 import { layoutVariantCatalog } from "./layout-variants.mjs";
 import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
@@ -102,9 +104,14 @@ export function materializeDesignTokens(overrides = {}) {
   return materializeThemeTokens(loadTheme(DEFAULT_THEME_ID), overrides);
 }
 
-function materializePlanTokens(themeId, overrides, path) {
+export function planTheme(plan) {
+  const id = plan.designIntent.themeId ?? DEFAULT_THEME_ID;
+  return (rendererFor(plan) === irRenderer && compiledTheme(id)) || loadTheme(id);
+}
+
+function materializePlanTokens(plan, overrides, path) {
   try {
-    return materializeThemeTokens(loadTheme(themeId), overrides);
+    return materializeThemeTokens(planTheme(plan), overrides);
   } catch (error) {
     if (["E_THEME_CONTRAST", "E_THEME_OVERRIDE", "E_THEME_TOKEN"].includes(error?.code)) {
       fail("E_PLAN_SCHEMA", error.message, {
@@ -308,21 +315,21 @@ function assetLockPayload(assets) {
 
 export function buildDesignLock(plan) {
   const themeId = plan.designIntent?.themeId ?? DEFAULT_THEME_ID;
-  const theme = loadTheme(themeId);
+  const theme = planTheme(plan);
   const tokens = materializeThemeTokens(theme, plan.designIntent?.tokenOverrides ?? {});
-  const fingerprints = themeFingerprints(theme);
+  const fingerprints = theme.fingerprints ?? themeFingerprints(theme);
   const base = {
-    themeManifestSha256: stableHash({
+    themeManifestSha256: theme.design ? stableHash({ themeId, ...fingerprints }) : stableHash({
       themeId,
       registrySha256: fingerprints.registrySha256,
       manifestSha256: fingerprints.manifestSha256,
       previewSha256: fingerprints.previewSha256,
       noticeSha256: fingerprints.noticeSha256
     }),
-    tokenSha256: stableHash({ tokenSha256: fingerprints.tokenSha256, tokens }),
+    tokenSha256: stableHash({ tokenSha256: fingerprints.tokenSha256 ?? fingerprints.designSha256, tokens }),
     archetypeRegistrySha256: LAYOUT_ARCHETYPE_REGISTRY_SHA256,
     assetLockSha256: stableHash(assetLockPayload(plan.assets ?? [])),
-    rendererVersion: "text-to-html@2.0.0-registry"
+    rendererVersion: rendererFor(plan)
   };
   return { ...base, canonicalPlanSha256: canonicalPlanInputSha256({ ...plan, designIntent: { ...plan.designIntent, lock: base } }) };
 }
@@ -473,7 +480,7 @@ export async function validatePlan(value, options = {}) {
     const available=layoutVariantCatalog()[resolveLayoutArchetype(slide.layoutArchetype).id] ?? [];
     if (allowed?.some(id=>!available.includes(id))) fail("E_COMPOSITION_VARIANT",`Invalid composition variant for ${slide.id}`);
   }
-  materializePlanTokens(plan.designIntent.themeId, plan.designIntent.tokenOverrides, "$.designIntent.tokenOverrides");
+  materializePlanTokens(plan, plan.designIntent.tokenOverrides, "$.designIntent.tokenOverrides");
 
   const deck = requireObject(plan.deck, "$.deck");
   requireString(deck.id, "$.deck.id", { max: 128 });
@@ -786,12 +793,13 @@ export async function scaffoldPlanFromSource(inputPath) {
       counterProposition: "不以装饰掩盖未确认事实",
       mood: ["克制", "清晰"],
       referenceSignals: [],
-      themeId: "legacy-default",
+      themeId: "swiss-data",
+      writing_style: policy.default,
       compositionDiversity: "medium",
       motionIntensity: "subtle",
       informationDensity: "balanced",
       imageryStrategy: "仅使用已批准且本地化的素材",
-      allowedTechniques: ["结构化排版", "明确来源标签"],
+      allowedTechniques: ["结构化排版", "保留来源记录"],
       forbiddenTechniques: ["未署名的素材", "整页栅格替代"],
       tokenOverrides: {},
       lock: {}
