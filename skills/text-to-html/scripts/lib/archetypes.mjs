@@ -1,6 +1,7 @@
-import { createHash } from "node:crypto";
+import { freeze as deepFreeze } from "../core/ir/value.mjs";
+import { inside, isRecord as plainObject, stableHash } from "./utils.mjs";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
-import { dirname, isAbsolute, posix, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { fail } from "./errors.mjs";
 
@@ -43,12 +44,6 @@ function registryFail(message, path, details) {
   fail("E_ARCHETYPE_REGISTRY", message, { path, ...(details === undefined ? {} : { details }) });
 }
 
-function plainObject(value) {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const prototype = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
-}
-
 function requirePlainObject(value, path, code = "E_LAYOUT_CONTENT") {
   if (!plainObject(value)) fail(code, `${path} must be an object`, { path });
   return value;
@@ -69,11 +64,6 @@ function requireArray(value, path, rule = {}) {
     fail("E_LAYOUT_CONTENT", `${path} must contain at most ${rule.maxItems} item(s)`, { path });
   }
   return value;
-}
-
-function inside(root, candidate) {
-  const path = relative(resolve(root), resolve(candidate));
-  return path === "" || (!path.startsWith(`..${sep}`) && path !== ".." && !isAbsolute(path));
 }
 
 function safeCatalogPath(value, path) {
@@ -211,24 +201,6 @@ function validateDefinition(value, manifestEntry, path) {
   return { id, label, legacyType, description, slots: { required: [...required], optional: [...optional], rules } };
 }
 
-function canonicalize(value) {
-  if (Array.isArray(value)) return value.map(canonicalize);
-  if (plainObject(value)) return Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonicalize(value[key])]));
-  return value;
-}
-
-function sha256(value) {
-  return createHash("sha256").update(JSON.stringify(canonicalize(value))).digest("hex");
-}
-
-function deepFreeze(value) {
-  if (value && typeof value === "object" && !Object.isFrozen(value)) {
-    for (const child of Object.values(value)) deepFreeze(child);
-    Object.freeze(value);
-  }
-  return value;
-}
-
 function loadRegistry() {
   const manifest = readStaticJson(resolve(CATALOG_ROOT, "registry.json"), "$.registry");
   assertExactKeys(manifest, new Set(["version", "definitions"]), "$.registry");
@@ -258,7 +230,7 @@ function loadRegistry() {
   }
 
   const registry = Object.fromEntries(entries.map(({ definition }) => [definition.id, definition]));
-  const fingerprint = sha256({ version: manifest.version, definitions: entries });
+  const fingerprint = stableHash({ version: manifest.version, definitions: entries });
   return deepFreeze({ version: manifest.version, entries, registry, fingerprint });
 }
 
@@ -314,7 +286,7 @@ function validateClaim(value, path) {
 
 function validateGroup(value, path, rule) {
   requirePlainObject(value, path);
-  requireNonEmptyString(value.label, `${path}.label`);
+  requireNonEmptyString(value.label, `${path}.label`, "E_LAYOUT_CONTENT", 80);
   const points = requireArray(value.points, `${path}.points`, {
     minItems: rule.minPoints,
     maxItems: rule.maxPoints
@@ -322,24 +294,24 @@ function validateGroup(value, path, rule) {
   for (const [index, point] of points.entries()) validateClaim(point, `${path}.points[${index}]`);
 }
 
-function validateMetrics(value, path, rule) {
-  const metrics = requireArray(value, path, rule);
-  for (const [index, metric] of metrics.entries()) {
-    const itemPath = `${path}[${index}]`;
-    requirePlainObject(metric, itemPath);
-    requireNonEmptyString(metric.value, `${itemPath}.value`);
-    requireNonEmptyString(metric.label, `${itemPath}.label`);
-    validateClaim(metric.claim, `${itemPath}.claim`);
-  }
-}
+const itemFields = {
+  metrics: { value: 28, label: 70 },
+  steps: { label: 50 },
+  milestones: { when: 40, label: 60 }
+};
 
-function validateSteps(value, path, rule) {
-  const steps = requireArray(value, path, rule);
-  for (const [index, step] of steps.entries()) {
+function validateItems(value, path, rule) {
+  const items = requireArray(value, path, rule);
+  for (const [index, item] of items.entries()) {
     const itemPath = `${path}[${index}]`;
-    requirePlainObject(step, itemPath);
-    requireNonEmptyString(step.label, `${itemPath}.label`);
-    validateClaim(step.claim, `${itemPath}.claim`);
+    requirePlainObject(item, itemPath);
+    for (const [name, limit] of Object.entries(itemFields[rule.kind])) {
+      requireNonEmptyString(item[name], `${itemPath}.${name}`, "E_LAYOUT_CONTENT", limit);
+    }
+    if (rule.kind === "metrics" && item.detail !== undefined) {
+      requireNonEmptyString(item.detail, itemPath + ".detail", "E_LAYOUT_CONTENT", 130);
+    }
+    validateClaim(item.claim, itemPath + ".claim");
   }
 }
 
@@ -386,17 +358,6 @@ function validateChart(value, path) {
   }
 }
 
-function validateMilestones(value, path, rule) {
-  const milestones = requireArray(value, path, rule);
-  for (const [index, milestone] of milestones.entries()) {
-    const itemPath = `${path}[${index}]`;
-    requirePlainObject(milestone, itemPath);
-    requireNonEmptyString(milestone.when, `${itemPath}.when`);
-    requireNonEmptyString(milestone.label, `${itemPath}.label`);
-    validateClaim(milestone.claim, `${itemPath}.claim`);
-  }
-}
-
 function validateSlot(value, path, rule) {
   if (rule.kind === "string") return requireNonEmptyString(value, path, "E_LAYOUT_CONTENT", rule.maxLength);
   if (rule.kind === "claim") return validateClaim(value, path);
@@ -406,9 +367,7 @@ function validateSlot(value, path, rule) {
     return claims;
   }
   if (rule.kind === "group") return validateGroup(value, path, rule);
-  if (rule.kind === "metrics") return validateMetrics(value, path, rule);
-  if (rule.kind === "steps") return validateSteps(value, path, rule);
-  if (rule.kind === "milestones") return validateMilestones(value, path, rule);
+  if (Object.hasOwn(itemFields, rule.kind)) return validateItems(value, path, rule);
   if (rule.kind === "table") return validateTable(value, path);
   if (rule.kind === "chart") return validateChart(value, path);
   if (rule.kind === "assetId") {
@@ -435,7 +394,7 @@ export function validateLayoutArchetypeSlots(id, slots, options = {}) {
   requirePlainObject(slots, slotPath);
   const allowedSlots = new Set([...definition.slots.required, ...definition.slots.optional]);
   for (const slot of Object.keys(slots)) {
-    if (!allowedSlots.has(slot)) fail("E_LAYOUT_CONTENT", `${slotPath}.${slot} is not supported by ${resolved.id}`, { path: `${slotPath}.${slot}` });
+    if (!allowedSlots.has(slot) && !options.allowExtraSlots) fail("E_LAYOUT_CONTENT", `${slotPath}.${slot} is not supported by ${resolved.id}`, { path: `${slotPath}.${slot}` });
   }
   for (const slot of definition.slots.required) {
     if (!Object.hasOwn(slots, slot)) fail("E_LAYOUT_CONTENT", `${slotPath}.${slot} is required by ${resolved.id}`, { path: `${slotPath}.${slot}` });

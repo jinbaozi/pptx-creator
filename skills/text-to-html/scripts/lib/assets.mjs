@@ -1,9 +1,8 @@
-import { createHash } from "node:crypto";
 import { lstat, mkdir, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { isIP } from "node:net";
 import { extname, join, posix, resolve } from "node:path";
 import { fail } from "./errors.mjs";
-import { assertSafeOutputDir, inside } from "./utils.mjs";
+import { assertSafeOutputDir, inside, sha256 } from "./utils.mjs";
 
 const SHA256 = /^[a-f0-9]{64}$/i;
 const ASSET_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
@@ -165,10 +164,6 @@ function normalizeAsset(asset, index) {
     ...(asset.focalPoint === undefined ? {} : { focalPoint: normalizeFocalPoint(asset.focalPoint, `${path}.focalPoint`) }),
     ...(asset.fallback === undefined ? {} : { fallback: normalizeFallback(asset.fallback, `${path}.fallback`) })
   };
-}
-
-function sha256(bytes) {
-  return createHash("sha256").update(bytes).digest("hex");
 }
 
 function outputExtension(locator, mime) {

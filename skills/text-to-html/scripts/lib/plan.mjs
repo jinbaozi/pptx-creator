@@ -14,7 +14,7 @@ import {
 } from "./archetypes.mjs";
 import { fail } from "./errors.mjs";
 import { compileDesignPolicy } from "./design-policy.mjs";
-import { buildReviewArtifactHashes as buildApprovalArtifactHashes } from "./review.mjs";
+import { APPROVAL_KINDS as REVIEW_STAGES, buildReviewArtifactHashes as buildApprovalArtifactHashes } from "./review.mjs";
 import {
   DEFAULT_THEME_ID,
   loadTheme,
@@ -26,7 +26,7 @@ import {
   normalizeRelativePath,
   readJson,
   sha256File,
-  sha256Text,
+  stableHash,
   slugify
 } from "./utils.mjs";
 
@@ -36,9 +36,6 @@ export const SLIDE_INTENTS = new Set([...LAYOUT_ARCHETYPE_IDS, ...Object.keys(LE
 export const SLIDE_TYPES = SLIDE_INTENTS;
 export const FACT_STATUSES = new Set(["provided", "verified", "inferred", "unverified", "placeholder"]);
 
-const SOURCE_KINDS = new Set(["user-input", "file", "url", "assumption", "placeholder"]);
-const RIGHTS = new Set(["user-provided", "project-owned", "licensed", "public-domain", "unknown"]);
-const REVIEW_STAGES = ["content", "design", "rights"];
 const validatePlanShape = schemaCheck("presentation-plan", schemaErrorCode);
 
 function schemaErrorCode(issue) {
@@ -46,18 +43,6 @@ function schemaErrorCode(issue) {
   if (/^\/assets\/\d+\/(?:selectedLocator|fallback\/selectedLocator)$/.test(instancePath)) return "E_ASSET_PATH";
   if (/^\/slides\/\d+\/(?:intent|layoutArchetype|slots)/.test(instancePath)) return "E_LAYOUT_CONTENT";
   return "E_PLAN_SCHEMA";
-}
-
-function canonicalize(value) {
-  if (Array.isArray(value)) return value.map(canonicalize);
-  if (value && typeof value === "object") {
-    return Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonicalize(value[key])]));
-  }
-  return value;
-}
-
-function stableHash(value) {
-  return sha256Text(JSON.stringify(canonicalize(value)));
 }
 
 export function canonicalPlanInput(plan) {
@@ -127,137 +112,52 @@ function validateReferences(refs, knownIds, path, code = "E_SOURCE_REF") {
   }
 }
 
-function validateClaim(claim, path, sourceIds) {
-  requireObject(claim, path);
-  requireString(claim.text, `${path}.text`, { max: 240 });
-  if (!FACT_STATUSES.has(claim.factStatus)) fail("E_FACT_LABEL", `${path}.factStatus is not supported`, { path: `${path}.factStatus` });
-  const refs = requireArray(claim.sourceRefs, `${path}.sourceRefs`, { max: 8 });
-  validateReferences(refs, sourceIds, `${path}.sourceRefs`);
-  if (["provided", "verified"].includes(claim.factStatus) && refs.length === 0) {
-    fail("E_SOURCE_REF", `${path} requires a source reference for ${claim.factStatus} content`, { path: `${path}.sourceRefs` });
-  }
-}
-
-function validateClaims(items, path, sourceIds, options = {}) {
-  const claims = requireArray(items, path, options);
-  for (const [index, claim] of claims.entries()) validateClaim(claim, `${path}[${index}]`, sourceIds);
-  return claims;
-}
-
-function validateSlideSlots(layoutArchetype, slots, path, sourceIds, assetIds) {
-  const content = requireObject(slots, path);
-  const resolved = resolveLayoutArchetype(layoutArchetype);
-  if (!resolved) fail("E_LAYOUT_CONTENT", `Unsupported layout archetype ${layoutArchetype}`, { path: path.replace(/\.slots$/, ".layoutArchetype") });
-  if (!Object.hasOwn(LEGACY_LAYOUT_ADAPTERS, layoutArchetype)) {
-    validateLayoutArchetypeSlots(layoutArchetype, content, {
-      path,
-      archetypePath: path.replace(/\.slots$/, ".layoutArchetype")
-    });
-  }
-  if (resolved.id === "table-chart-diagram") {
-    const modes = ["assetId", "table", "chart"].filter((key) => Object.hasOwn(content, key));
-    if (modes.length !== 1) {
-      fail("E_LAYOUT_CONTENT", `${path} must declare exactly one of assetId, table, or chart`, { path });
-    }
-    if (content.assetId !== undefined) {
-      requireString(content.assetId, `${path}.assetId`);
-      if (!assetIds.has(content.assetId)) fail("E_LAYOUT_CONTENT", `Unknown image asset ${content.assetId}`, { path: `${path}.assetId` });
-    }
-    validateClaim(content.caption, `${path}.caption`, sourceIds);
-    if (content.table) {
-      for (const [rowIndex, row] of content.table.rows.entries()) {
-        for (const [cellIndex, cell] of row.values.entries()) {
-          validateClaim(cell, `${path}.table.rows[${rowIndex}].values[${cellIndex}]`, sourceIds);
-        }
-      }
-    }
-    if (content.chart) {
-      for (const [index, point] of content.chart.data.entries()) {
-        validateClaim(point.claim, `${path}.chart.data[${index}].claim`, sourceIds);
-      }
-    }
-    return resolved;
-  }
-  switch (resolved.legacyType) {
-    case "cover":
-      if (content.subtitle !== undefined) requireString(content.subtitle, `${path}.subtitle`, { max: 220 });
-      break;
-    case "statement":
-      validateClaim(content.statement, `${path}.statement`, sourceIds);
-      break;
-    case "bullets":
-      validateClaims(content.points, `${path}.points`, sourceIds, { min: 1, max: 3 });
-      break;
-    case "comparison":
-      for (const side of ["left", "right"]) {
-        const group = requireObject(content[side], `${path}.${side}`);
-        requireString(group.label, `${path}.${side}.label`, { max: 80 });
-        validateClaims(group.points, `${path}.${side}.points`, sourceIds, { min: 1, max: 3 });
-      }
-      break;
-    case "metrics": {
-      const metrics = requireArray(content.metrics, `${path}.metrics`, { min: 1, max: 3 });
-      for (const [index, metric] of metrics.entries()) {
-        const metricPath = `${path}.metrics[${index}]`;
-        requireObject(metric, metricPath);
-        requireString(metric.value, `${metricPath}.value`, { max: 28 });
-        requireString(metric.label, `${metricPath}.label`, { max: 70 });
-        if (metric.detail !== undefined) requireString(metric.detail, `${metricPath}.detail`, { max: 130 });
-        validateClaim(metric.claim, `${metricPath}.claim`, sourceIds);
-      }
-      break;
-    }
-    case "process": {
-      const steps = requireArray(content.steps, `${path}.steps`, { min: 2, max: 5 });
-      for (const [index, step] of steps.entries()) {
-        const stepPath = `${path}.steps[${index}]`;
-        requireObject(step, stepPath);
-        requireString(step.label, `${stepPath}.label`, { max: 50 });
-        validateClaim(step.claim, `${stepPath}.claim`, sourceIds);
-      }
-      break;
-    }
-    case "timeline": {
-      const milestones = requireArray(content.milestones, `${path}.milestones`, { min: 2, max: 5 });
-      for (const [index, milestone] of milestones.entries()) {
-        const itemPath = `${path}.milestones[${index}]`;
-        requireObject(milestone, itemPath);
-        requireString(milestone.when, `${itemPath}.when`, { max: 40 });
-        requireString(milestone.label, `${itemPath}.label`, { max: 60 });
-        validateClaim(milestone.claim, `${itemPath}.claim`, sourceIds);
-      }
-      break;
-    }
-    case "quote":
-      validateClaim(content.quote, `${path}.quote`, sourceIds);
-      requireString(content.attribution, `${path}.attribution`, { max: 120 });
-      break;
-    case "image":
-      requireString(content.assetId, `${path}.assetId`);
-      if (!assetIds.has(content.assetId)) fail("E_LAYOUT_CONTENT", `Unknown image asset ${content.assetId}`, { path: `${path}.assetId` });
-      validateClaim(content.caption, `${path}.caption`, sourceIds);
-      break;
-    case "closing":
-      validateClaim(content.action, `${path}.action`, sourceIds);
-      if (content.summary !== undefined) validateClaims(content.summary, `${path}.summary`, sourceIds, { max: 3 });
-      break;
-    default:
-      fail("E_LAYOUT_CONTENT", `Unsupported layout archetype ${layoutArchetype}`, { path: `${path}.layoutArchetype` });
-  }
-  return resolved;
-}
-
-function collectClaimSourceRefs(value, refs = new Set()) {
-  if (Array.isArray(value)) {
-    for (const item of value) collectClaimSourceRefs(item, refs);
-    return refs;
-  }
-  if (!value || typeof value !== "object") return refs;
+// The plan schema guarantees claim structure. Walk slots once to bind every
+// claim (including table cells and chart points) to both the deck and slide.
+function validateClaimSources(value, path, sourceIds, evidence) {
+  if (!value || typeof value !== "object") return;
   if (Object.hasOwn(value, "factStatus") && Array.isArray(value.sourceRefs)) {
-    for (const ref of value.sourceRefs) refs.add(ref);
+    const refs = value.sourceRefs;
+    if (!value.text.trim()) fail("E_PLAN_SCHEMA", path + ".text must be a non-empty string", { path: path + ".text" });
+    if (["provided", "verified"].includes(value.factStatus) && !refs.length) {
+      fail("E_SOURCE_REF", `${path} requires a source reference for ${value.factStatus} content`, { path: path + ".sourceRefs" });
+    }
+    validateReferences(refs, sourceIds, path + ".sourceRefs");
+    for (const ref of refs) {
+      if (!evidence.ids.has(ref)) {
+        fail("E_SOURCE_REF", evidence.path + " must include every claim-level source", { path: evidence.path, details: { sourceRef: ref } });
+      }
+    }
+    return;
   }
-  for (const child of Object.values(value)) collectClaimSourceRefs(child, refs);
-  return refs;
+  for (const [key, child] of Object.entries(value)) {
+    validateClaimSources(child, path + (Array.isArray(value) ? `[${key}]` : "." + key), sourceIds, evidence);
+  }
+}
+
+function validateSlideSlots(slide, path, sourceIds, assetIds) {
+  const { slots, layoutArchetype } = slide;
+  const alias = Object.hasOwn(LEGACY_LAYOUT_ADAPTERS, layoutArchetype);
+  // The short metrics name allows 1–3 values. The catalog separates one
+  // headline metric from a dashboard of two or three.
+  const layout = layoutArchetype === "metrics" && slots.metrics?.length > 1 ? "dashboard" : layoutArchetype;
+  try {
+    validateLayoutArchetypeSlots(layout, slots, { path, allowExtraSlots: alias });
+  } catch (error) {
+    if (alias && error.code === "E_LAYOUT_CONTENT") error.code = "E_PLAN_SCHEMA";
+    throw error;
+  }
+  if (layout === "table-chart-diagram" &&
+      ["assetId", "table", "chart"].filter(key => Object.hasOwn(slots, key)).length !== 1) {
+    fail("E_LAYOUT_CONTENT", path + " must declare exactly one of assetId, table, or chart", { path });
+  }
+  if (slots.assetId && !assetIds.has(slots.assetId)) {
+    fail("E_LAYOUT_CONTENT", `Unknown image asset ${slots.assetId}`, { path: path + ".assetId" });
+  }
+  validateClaimSources(slots, path, sourceIds, {
+    ids: new Set(slide.evidence.sourceRefs),
+    path: path.replace(/\.slots$/, ".evidence.sourceRefs")
+  });
 }
 
 function localLocator(value) {
@@ -434,26 +334,20 @@ export async function validatePlan(value, options = {}) {
     fail("E_PLAN_VERSION", `Unsupported plan version ${plan.version ?? "missing"}; supported=${PLAN_VERSION}`, { path: "$.version" });
   }
   validatePlanShape(plan);
+  const variants = layoutVariantCatalog();
   for (const slide of plan.slides) {
-    const allowed=slide.composition?.allowedVariants;
-    const available=layoutVariantCatalog()[resolveLayoutArchetype(slide.layoutArchetype).id] ?? [];
-    if (allowed?.some(id=>!available.includes(id))) fail("E_COMPOSITION_VARIANT",`Invalid composition variant for ${slide.id}`);
+    const allowed = slide.composition?.allowedVariants;
+    const layout = resolveLayoutArchetype(slide.layoutArchetype);
+    if (!layout) fail("E_LAYOUT_CONTENT", `Unsupported layout archetype ${slide.layoutArchetype}`);
+    if (allowed?.some(id => !variants[layout.id]?.includes(id))) {
+      fail("E_COMPOSITION_VARIANT", `Invalid composition variant for ${slide.id}`);
+    }
   }
   materializePlanTokens(plan, plan.designIntent.tokenOverrides, "$.designIntent.tokenOverrides");
 
-  const deck = requireObject(plan.deck, "$.deck");
-  requireString(deck.id, "$.deck.id", { max: 128 });
+  const { deck, brief, assumptions, sources, assets, slides } = plan;
   requireString(deck.title, "$.deck.title", { max: 180 });
   requireString(deck.language, "$.deck.language", { max: 20 });
-  if (deck.size.width !== 1280 || deck.size.height !== 720 || deck.size.unit !== "px") {
-    fail("E_PLAN_SCHEMA", "$.deck.size must be exactly 1280×720 px", { path: "$.deck.size" });
-  }
-
-  const brief = requireObject(plan.brief, "$.brief");
-  if (!Number.isFinite(brief.durationMinutes) || brief.durationMinutes <= 0) fail("E_PLAN_SCHEMA", "$.brief.durationMinutes must be positive", { path: "$.brief.durationMinutes" });
-  if (!["offline", "prefer", "require"].includes(brief.networkPolicy)) fail("E_PLAN_SCHEMA", "$.brief.networkPolicy must be offline|prefer|require", { path: "$.brief.networkPolicy" });
-
-  const assumptions = requireArray(plan.assumptions, "$.assumptions");
   requireUnique(assumptions, (item) => item.id, "$.assumptions");
   for (const [index, assumption] of assumptions.entries()) {
     const path = `$.assumptions[${index}]`;
@@ -462,23 +356,13 @@ export async function validatePlan(value, options = {}) {
     }
   }
 
-  const sources = requireArray(plan.sources, "$.sources", { min: 1 });
-  requireUnique(sources, (item) => item.id, "$.sources");
-  const sourceIds = new Set();
-  for (const [index, source] of sources.entries()) {
-    const path = `$.sources[${index}]`;
-    if (!SOURCE_KINDS.has(source.kind)) fail("E_PLAN_SCHEMA", `Invalid source kind ${source.kind}`, { path: `${path}.kind` });
-    if (!FACT_STATUSES.has(source.factStatus)) fail("E_PLAN_SCHEMA", `Invalid source factStatus ${source.factStatus}`, { path: `${path}.factStatus` });
-    sourceIds.add(source.id);
-  }
-
-  const assets = requireArray(plan.assets, "$.assets");
+  requireUnique(sources, source => source.id, "$.sources");
+  const sourceIds = new Set(sources.map(source => source.id));
   requireUnique(assets, (item) => item.id, "$.assets");
   const assetIds = new Set();
   for (const [index, asset] of assets.entries()) {
     const path = `$.assets[${index}]`;
     const locator = validateAssetLocator(asset.selectedLocator, `${path}.selectedLocator`, brief.networkPolicy);
-    if (!RIGHTS.has(asset.rights.status)) fail("E_PLAN_SCHEMA", `Invalid asset rights ${asset.rights.status}`, { path: `${path}.rights.status` });
     if (asset.rights.status === "unknown") fail("E_RIGHTS_UNKNOWN", `${path}.rights.status must be resolved before delivery`, { path: `${path}.rights.status` });
     if (asset.sourceRef !== undefined) validateReferences([asset.sourceRef], sourceIds, `${path}.sourceRef`);
     if (asset.fallback) validateAssetLocator(asset.fallback.selectedLocator, `${path}.fallback.selectedLocator`, brief.networkPolicy);
@@ -492,7 +376,6 @@ export async function validatePlan(value, options = {}) {
   }
   validateDesignLock(plan);
 
-  const slides = requireArray(plan.slides, "$.slides", { min: 1 });
   requireUnique(slides, (slide) => slide.id, "$.slides");
   requireUnique(slides, (slide) => slide.order, "$.slides");
   const slideIds = new Set(slides.map((slide) => slide.id));
@@ -500,16 +383,9 @@ export async function validatePlan(value, options = {}) {
     const path = `$.slides[${index}]`;
     if (slide.order !== index + 1) fail("E_SLIDE_ORDER", `${path}.order must be ${index + 1}`, { path: `${path}.order` });
     if (!resolveLayoutArchetype(slide.intent)) fail("E_LAYOUT_CONTENT", `Unsupported slide intent ${slide.intent}`, { path: `${path}.intent` });
-    if (!resolveLayoutArchetype(slide.layoutArchetype)) fail("E_LAYOUT_CONTENT", `Unsupported layout archetype ${slide.layoutArchetype}`, { path: `${path}.layoutArchetype` });
     validateReferences(slide.evidence.sourceRefs, sourceIds, `${path}.evidence.sourceRefs`);
     validateReferences(slide.evidence.assetRefs, assetIds, `${path}.evidence.assetRefs`, "E_ASSET_REF");
-    validateSlideSlots(slide.layoutArchetype, slide.slots, `${path}.slots`, sourceIds, assetIds);
-    const claimRefs = collectClaimSourceRefs(slide.slots);
-    for (const ref of claimRefs) {
-      if (!slide.evidence.sourceRefs.includes(ref)) {
-        fail("E_SOURCE_REF", `${path}.evidence.sourceRefs must include every claim-level source`, { path: `${path}.evidence.sourceRefs`, details: { sourceRef: ref } });
-      }
-    }
+    validateSlideSlots(slide, `${path}.slots`, sourceIds, assetIds);
     if (slide.slots.assetId && !slide.evidence.assetRefs.includes(slide.slots.assetId)) {
       fail("E_ASSET_REF", `${path}.evidence.assetRefs must include its selected asset`, { path: `${path}.evidence.assetRefs` });
     }

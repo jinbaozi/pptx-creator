@@ -87,13 +87,34 @@ export function assertSafeOutputDir(outputDir) {
   return resolved;
 }
 
-export async function sha256File(filePath) {
-  const bytes = await readFile(filePath);
+export function isRecord(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+export function sha256(bytes) {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
+export async function sha256File(filePath) {
+  return sha256(await readFile(filePath));
+}
+
 export function sha256Text(text) {
-  return createHash("sha256").update(String(text)).digest("hex");
+  return sha256(String(text));
+}
+
+function canonicalize(value) {
+  if (Array.isArray(value)) return value.map(canonicalize);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonicalize(value[key])]));
+  }
+  return value;
+}
+
+export function stableHash(value) {
+  return sha256Text(JSON.stringify(canonicalize(value)));
 }
 
 export function parseOptions(argv) {
@@ -114,14 +135,4 @@ export function parseOptions(argv) {
     }
   }
   return { positional, options };
-}
-
-export function mimeFromPath(path) {
-  const lower = path.toLowerCase();
-  if (lower.endsWith(".svg")) return "image/svg+xml";
-  if (lower.endsWith(".png")) return "image/png";
-  if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
-  if (lower.endsWith(".webp")) return "image/webp";
-  if (lower.endsWith(".gif")) return "image/gif";
-  return "application/octet-stream";
 }

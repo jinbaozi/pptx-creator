@@ -15,69 +15,23 @@ const VARIANT_CATALOG = Object.freeze({
   "timeline-roadmap": ["timeline-roadmap", "timeline-alternating"]
 });
 
-const FAMILY_BY_VARIANT = Object.freeze({
-  "cover-hero": "cover",
-  "closing-band": "closing",
-  balanced: "comparison",
-  "focus-right": "comparison",
-  "flat-compare": "comparison",
-  "metrics-standard": "metrics",
-  "metrics-rail": "metrics",
-  "metrics-emphasis": "metrics",
-  "split-balanced": "split",
-  "split-wide-left": "split",
-  "split-flat": "split",
-  "image-led": "image",
-  "image-caption": "image",
-  "image-wide": "image",
-  "summary-stack": "summary",
-  "summary-offset": "summary",
-  "summary-flat": "summary",
-  "statement-left": "statement",
-  "statement-centered": "statement",
-  "statement-ambient": "statement",
-  "process-flow": "process",
-  "process-staggered": "process",
-  "process-rail": "process",
-  "quote-story": "quote",
-  "quote-ambient": "quote",
-  "section-break": "section",
-  "data-led": "data",
-  "timeline-roadmap": "timeline",
-  "timeline-alternating": "timeline"
-});
-
+// The family is the silhouette prefix. Only exceptions to the variant
+// name need a separate entry, keeping all layout choices in one catalog.
 const SILHOUETTE_BY_VARIANT = Object.freeze({
-  "cover-hero": "cover-hero",
-  "closing-band": "closing-band",
   balanced: "comparison-equal",
   "focus-right": "comparison-right-emphasis",
   "flat-compare": "comparison-flat",
   "metrics-standard": "metrics-grid",
-  "metrics-rail": "metrics-rail",
-  "metrics-emphasis": "metrics-emphasis",
   "split-balanced": "split-equal",
-  "split-wide-left": "split-wide-left",
-  "split-flat": "split-flat",
-  "image-led": "image-led",
-  "image-caption": "image-caption",
   "image-wide": "image-full-width-evidence",
-  "summary-stack": "summary-stack",
-  "summary-offset": "summary-offset",
-  "summary-flat": "summary-flat",
-  "statement-left": "statement-left",
-  "statement-centered": "statement-centered",
-  "statement-ambient": "statement-ambient",
   "process-flow": "process-linear",
-  "process-staggered": "process-staggered",
-  "process-rail": "process-rail",
-  "quote-story": "quote-story",
-  "quote-ambient": "quote-ambient",
-  "section-break": "section-break",
-  "data-led": "data-led",
-  "timeline-roadmap": "timeline-linear",
-  "timeline-alternating": "timeline-alternating"
+  "timeline-roadmap": "timeline-linear"
 });
+
+function identity(variant) {
+  const silhouette = SILHOUETTE_BY_VARIANT[variant] ?? variant;
+  return { variant, silhouette, family: silhouette.split("-", 1)[0] };
+}
 
 const CAPACITY_BY_VARIANT = Object.freeze({
   "process-flow": { ideal: 4, maximum: 4 },
@@ -87,7 +41,7 @@ const CAPACITY_BY_VARIANT = Object.freeze({
   "timeline-alternating": { ideal: 5, maximum: 6 }
 });
 
-function candidatesFor(slide) {
+export function candidatesFor(slide) {
   return VARIANT_CATALOG[slide.layoutArchetype] ?? VARIANT_CATALOG[slide.type] ?? [slide.type];
 }
 function candidateIndex(slide, count) {
@@ -104,8 +58,7 @@ function itemCount(slide) {
 }
 
 function candidateScore(slide, variant, index, candidateCount, state) {
-  const family = FAMILY_BY_VARIANT[variant] ?? slide.type;
-  const silhouette = SILHOUETTE_BY_VARIANT[variant] ?? variant;
+  const { family, silhouette } = identity(variant);
   const capacity = CAPACITY_BY_VARIANT[variant];
   const count = itemCount(slide);
   let score = 0;
@@ -162,7 +115,7 @@ export function buildLayoutVariantPlan(slides, policy = {}, choices = {}) {
     if (choices[slide.id]) {
       const choice = choices[slide.id];
       if (!candidatesFor(slide).includes(choice.id)) throw new Error(`Unapproved variant ${choice.id}`);
-      selected.variant = choice.id; selected.family = FAMILY_BY_VARIANT[choice.id]; selected.silhouette = SILHOUETTE_BY_VARIANT[choice.id];
+      Object.assign(selected, identity(choice.id));
     }
     const variant = selected.variant;
     const family = selected.family;

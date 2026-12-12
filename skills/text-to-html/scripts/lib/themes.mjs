@@ -1,15 +1,13 @@
 import { contrastRatio } from "../core/design-system/contrast.mjs";
 import { freeze as deepFreeze } from "../core/ir/value.mjs";
-import { createHash } from "node:crypto";
+import { inside, isRecord, sha256, skillRoot as themeSkillRoot } from "./utils.mjs";
 import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { dirname, isAbsolute, posix, relative, resolve, sep } from "node:path";
-import { fileURLToPath } from "node:url";
+import { posix, resolve } from "node:path";
 import { fail } from "./errors.mjs";
 
 export const THEME_VERSION = "1.0.0";
 export const DEFAULT_THEME_ID = "legacy-default";
 
-const themeSkillRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const THEME_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const SHA256 = /^[a-f0-9]{64}$/;
 const HEX_COLOR = /^#[0-9A-Fa-f]{6}$/;
@@ -34,25 +32,6 @@ const CONTRAST_CHECKS = Object.freeze([
   ["primary", "surface", 4.5],
   ["primary", "primarySoft", 4.5]
 ]);
-
-function isRecord(value) {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const prototype = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
-}
-
-function clone(value) {
-  return structuredClone(value);
-}
-
-function sha256(bytes) {
-  return createHash("sha256").update(bytes).digest("hex");
-}
-
-function inside(root, candidate) {
-  const remainder = relative(root, candidate);
-  return remainder === "" || (!remainder.startsWith(`..${sep}`) && remainder !== ".." && !isAbsolute(remainder));
-}
 
 function themeFail(code, message, path, details) {
   fail(code, message, {
@@ -245,14 +224,14 @@ function validateManifest(value, entry, path) {
     id: value.id,
     label: value.label,
     description: value.description,
-    useWhen: clone(value.useWhen),
-    quietConstraints: clone(value.quietConstraints),
-    antiPatterns: clone(value.antiPatterns),
+    useWhen: structuredClone(value.useWhen),
+    quietConstraints: structuredClone(value.quietConstraints),
+    antiPatterns: structuredClone(value.antiPatterns),
     tokens: value.tokens,
     preview: value.preview,
     notice: value.notice,
     ...(value.adapterOnly === undefined ? {} : { adapterOnly: value.adapterOnly }),
-    fontFallbacks: clone(value.fontFallbacks)
+    fontFallbacks: structuredClone(value.fontFallbacks)
   };
 }
 
@@ -403,7 +382,7 @@ function loadThemeFromRegistry(themeId, root, registry) {
     manifestResourcePath(entry.manifestPath, manifest.notice, `${manifestPath}.notice`),
     `${manifestPath}.notice`
   );
-  const tokens = clone(validateThemeTokens(readJsonResource(tokensResource, `${manifestPath}.tokens`, "E_THEME_TOKEN"), `${manifestPath}.tokens`));
+  const tokens = structuredClone(validateThemeTokens(readJsonResource(tokensResource, `${manifestPath}.tokens`, "E_THEME_TOKEN"), `${manifestPath}.tokens`));
   validateFallbacks(manifest, tokens, manifestPath);
   validatePreview(previewResource, `${manifestPath}.preview`);
   validateNotice(noticeResource, `${manifestPath}.notice`);
@@ -474,7 +453,7 @@ export function themeFingerprints(theme) {
  */
 export function materializeThemeTokens(theme, overrides = {}) {
   requireRecord(theme, "$.theme", "E_THEME_OVERRIDE");
-  const tokens = clone(validateThemeTokens(theme.tokens, "$.theme.tokens"));
+  const tokens = structuredClone(validateThemeTokens(theme.tokens, "$.theme.tokens"));
   if (!isRecord(overrides)) themeFail("E_THEME_OVERRIDE", "$.overrides must be an object", "$.overrides");
 
   for (const [group, values] of Object.entries(overrides)) {
@@ -488,5 +467,5 @@ export function materializeThemeTokens(theme, overrides = {}) {
     }
   }
 
-  return clone(validateThemeTokens(tokens, "$.overrides"));
+  return structuredClone(validateThemeTokens(tokens, "$.overrides"));
 }

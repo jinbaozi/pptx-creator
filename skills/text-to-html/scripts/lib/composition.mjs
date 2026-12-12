@@ -3,11 +3,10 @@ import { writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { inspectLayout, settlePage } from './qa.mjs';
-import { layoutVariantCatalog } from './layout-variants.mjs';
+import { candidatesFor } from './layout-variants.mjs';
 
 export function compositionCandidates(slide, policy) {
-  const catalog = layoutVariantCatalog();
-  const available = catalog[slide.layoutArchetype] ?? catalog[slide.type] ?? [slide.type];
+  const available = candidatesFor(slide);
   const approved = slide.composition?.allowedVariants ?? available.slice(0, policy.renderControls?.variantPool ?? 2);
   if (!approved.length || approved.some(id => !available.includes(id))) throw new Error(`Invalid composition variants for ${slide.id}`);
   return approved.slice(0, 3).flatMap(id => ['normal', 'compact'].map(spacing => ({ id, spacing, candidateId: `${id}/${spacing}` })));

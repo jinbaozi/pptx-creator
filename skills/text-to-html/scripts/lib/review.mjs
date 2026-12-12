@@ -1,14 +1,8 @@
 import { SkillError } from "./errors.mjs";
-import { sha256Text } from "./utils.mjs";
+import { isRecord, sha256Text } from "./utils.mjs";
 
 export const APPROVAL_KINDS = Object.freeze(["content", "design", "rights"]);
 export const REVIEW_ARTIFACT_KEYS = Object.freeze(["designIntent", "assetLock", "renderer"]);
-
-function isRecord(value) {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
-  const prototype = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
-}
 
 function reviewError(message, path) {
   throw new SkillError("E_REVIEW_SCHEMA", message, { path });
