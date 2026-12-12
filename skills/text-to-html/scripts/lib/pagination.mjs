@@ -1,34 +1,7 @@
+import { asArray, reportStatus, finding, coverageDiagnostic } from "./diagnostics.mjs";
 export const PAGINATION_REPORT_VERSION = "1.0.0";
 
 const EXCLUDED_CONTENT_KEYS = new Set(["sourceRefs", "factStatus", "assetId"]);
-
-function asArray(value) {
-  return Array.isArray(value) ? value : [];
-}
-
-function reportStatus(errors, warnings) {
-  if (errors.length > 0) return "failed";
-  return warnings.length > 0 ? "attention-required" : "reported";
-}
-
-function finding(code, path, message, details) {
-  return {
-    code,
-    path,
-    message,
-    ...(details === undefined ? {} : { details })
-  };
-}
-
-function duplicateIds(ids) {
-  const seen = new Set();
-  const duplicates = [];
-  for (const id of ids) {
-    if (seen.has(id) && !duplicates.includes(id)) duplicates.push(id);
-    seen.add(id);
-  }
-  return duplicates;
-}
 
 /** Counts visible CJK characters and whitespace-delimited non-CJK words. */
 export function contentUnits(value) {
@@ -60,24 +33,6 @@ export function primarySupportCount(slide) {
   return 0;
 }
 
-function paginationCoverage(slideIds, budgets, errors) {
-  const budgetSlideIds = budgets.map((budget) => budget?.slideId);
-  const expected = new Set(slideIds);
-  const missingSlideIds = slideIds.filter((id) => !budgetSlideIds.includes(id));
-  const unknownSlideIds = budgetSlideIds.filter((id) => !expected.has(id));
-  const duplicateSlideIds = duplicateIds(budgetSlideIds);
-  const matches = budgetSlideIds.length === slideIds.length && budgetSlideIds.every((id, index) => id === slideIds[index]);
-  if (!matches) {
-    errors.push(finding(
-      "E_PAGINATION_COVERAGE",
-      "$.pagination.pageBudgets",
-      "pagination.pageBudgets must cover slides exactly once in slide order",
-      { expectedSlideIds: [...slideIds], budgetSlideIds, missingSlideIds, unknownSlideIds, duplicateSlideIds }
-    ));
-  }
-  return { expectedSlideIds: [...slideIds], budgetSlideIds, matches, missingSlideIds, unknownSlideIds, duplicateSlideIds };
-}
-
 /**
  * Calculates read-only pagination and budget diagnostics for a Plan 2.0 object.
  * It deliberately reports budget/continuation problems instead of changing pages.
@@ -89,7 +44,10 @@ export function analyzePagination(plan) {
   const budgets = asArray(plan?.pagination?.pageBudgets);
   const slideIds = slides.map((slide) => slide.id);
   const slideById = new Map(slides.map((slide) => [slide.id, slide]));
-  const coverage = paginationCoverage(slideIds, budgets, errors);
+  const coverage = coverageDiagnostic({
+    expectedIds: slideIds, actualIds: budgets.map(budget => budget?.slideId), actualKey: "budgetSlideIds",
+    path: "$.pagination.pageBudgets", code: "E_PAGINATION_COVERAGE", label: "pagination.pageBudgets", errors
+  });
   const firstBudgetIndexBySlideId = new Map();
   for (const [index, budget] of budgets.entries()) {
     if (!firstBudgetIndexBySlideId.has(budget?.slideId)) firstBudgetIndexBySlideId.set(budget?.slideId, index);

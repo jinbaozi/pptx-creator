@@ -1,57 +1,5 @@
+import { asArray, reportStatus, finding, duplicateIds, coverageDiagnostic } from "./diagnostics.mjs";
 export const NARRATIVE_REPORT_VERSION = "1.0.0";
-
-function asArray(value) {
-  return Array.isArray(value) ? value : [];
-}
-
-function reportStatus(errors, warnings) {
-  if (errors.length > 0) return "failed";
-  return warnings.length > 0 ? "attention-required" : "reported";
-}
-
-function finding(code, path, message, details) {
-  return {
-    code,
-    path,
-    message,
-    ...(details === undefined ? {} : { details })
-  };
-}
-
-function duplicateIds(ids) {
-  const seen = new Set();
-  const duplicates = [];
-  for (const id of ids) {
-    if (seen.has(id) && !duplicates.includes(id)) duplicates.push(id);
-    seen.add(id);
-  }
-  return duplicates;
-}
-
-function coverageDiagnostic({ expectedIds, actualIds, path, code, label, errors }) {
-  const expected = new Set(expectedIds);
-  const unknownSlideIds = actualIds.filter((id) => !expected.has(id));
-  const duplicateSlideIds = duplicateIds(actualIds);
-  const missingSlideIds = expectedIds.filter((id) => !actualIds.includes(id));
-  const matches = actualIds.length === expectedIds.length && actualIds.every((id, index) => id === expectedIds[index]);
-  if (!matches) {
-    errors.push(finding(code, path, `${label} must cover slides exactly once in slide order`, {
-      expectedSlideIds: [...expectedIds],
-      actualSlideIds: [...actualIds],
-      missingSlideIds,
-      unknownSlideIds,
-      duplicateSlideIds
-    }));
-  }
-  return {
-    expectedSlideIds: [...expectedIds],
-    actualSlideIds: [...actualIds],
-    matches,
-    missingSlideIds,
-    unknownSlideIds,
-    duplicateSlideIds
-  };
-}
 
 function titleChainDiagnostic(slides, titleChain, errors) {
   const expected = slides.map((slide) => slide.title.trim());

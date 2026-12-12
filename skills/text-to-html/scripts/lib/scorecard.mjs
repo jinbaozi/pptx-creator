@@ -1,3 +1,4 @@
+import { asArray } from "./diagnostics.mjs";
 import { fail } from "./errors.mjs";
 
 export const SCORECARD_VERSION = "1.0.0";
@@ -5,10 +6,6 @@ export const SCORECARD_VERSION = "1.0.0";
 const DIMENSIONS = ["visual", "narrative", "pagination", "provenance"];
 const SEVERITIES = new Set(["error", "warning", "info"]);
 const PENALTY_BY_SEVERITY = { error: 25, warning: 10, info: 0 };
-
-function asArray(value) {
-  return Array.isArray(value) ? value : [];
-}
 
 function isRecord(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);

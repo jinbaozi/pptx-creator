@@ -1,12 +1,10 @@
 import { compiledTheme, irRenderer, rendererFor } from "../core/design-system/plan-theme.mjs";
 import { policy } from "../core/writing-styles/lint.mjs";
 import { layoutVariantCatalog } from "./layout-variants.mjs";
-import { readFileSync } from "node:fs";
+import { schemaCheck } from "./report-validation.mjs";
+import { primarySupportCount } from "./pagination.mjs";
 import { readFile } from "node:fs/promises";
 import { basename, dirname, extname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-import Ajv2020 from "ajv/dist/2020.js";
-import addFormats from "ajv-formats";
 import {
   LAYOUT_ARCHETYPE_IDS,
   LAYOUT_ARCHETYPE_REGISTRY_SHA256,
@@ -41,40 +39,13 @@ export const FACT_STATUSES = new Set(["provided", "verified", "inferred", "unver
 const SOURCE_KINDS = new Set(["user-input", "file", "url", "assumption", "placeholder"]);
 const RIGHTS = new Set(["user-provided", "project-owned", "licensed", "public-domain", "unknown"]);
 const REVIEW_STAGES = ["content", "design", "rights"];
-const schemaPath = fileURLToPath(new URL("../../schemas/presentation-plan.schema.json", import.meta.url));
-const schemaValidator = new Ajv2020({ allErrors: true, strict: true });
-addFormats(schemaValidator);
-const validatePlanSchema = schemaValidator.compile(JSON.parse(readFileSync(schemaPath, "utf8")));
-
-function pathSegment(value) {
-  return /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(value) ? `.${value}` : `[${JSON.stringify(value)}]`;
-}
-
-function schemaErrorPath(issue) {
-  let path = "$";
-  for (const rawSegment of (issue?.instancePath ?? "").split("/").slice(1)) {
-    const segment = rawSegment.replaceAll("~1", "/").replaceAll("~0", "~");
-    path += /^\d+$/.test(segment) ? `[${segment}]` : pathSegment(segment);
-  }
-  const property = issue?.params?.missingProperty ?? issue?.params?.additionalProperty;
-  return property === undefined ? path : `${path}${pathSegment(property)}`;
-}
+const validatePlanShape = schemaCheck("presentation-plan", schemaErrorCode);
 
 function schemaErrorCode(issue) {
   const instancePath = issue?.instancePath ?? "";
   if (/^\/assets\/\d+\/(?:selectedLocator|fallback\/selectedLocator)$/.test(instancePath)) return "E_ASSET_PATH";
   if (/^\/slides\/\d+\/(?:intent|layoutArchetype|slots)/.test(instancePath)) return "E_LAYOUT_CONTENT";
   return "E_PLAN_SCHEMA";
-}
-
-function validatePlanShape(plan) {
-  if (validatePlanSchema(plan)) return;
-  const issue = validatePlanSchema.errors?.[0];
-  const path = schemaErrorPath(issue);
-  fail(schemaErrorCode(issue), `${path} ${issue?.message ?? "does not match the presentation-plan schema"}`, {
-    path,
-    details: { keyword: issue?.keyword, schemaPath: issue?.schemaPath }
-  });
 }
 
 function canonicalize(value) {
@@ -387,17 +358,6 @@ function validateReview(plan, options) {
   return approved;
 }
 
-function primarySupportCount(slide) {
-  const slots = slide.slots;
-  if (Array.isArray(slots.points)) return slots.points.length;
-  if (Array.isArray(slots.metrics)) return slots.metrics.length;
-  if (Array.isArray(slots.steps)) return slots.steps.length;
-  if (Array.isArray(slots.milestones)) return slots.milestones.length;
-  if (Array.isArray(slots.summary)) return slots.summary.length;
-  if (slots.left || slots.right) return Math.max(slots.left?.points?.length ?? 0, slots.right?.points?.length ?? 0);
-  return 0;
-}
-
 function validateNarrative(plan, slideIds) {
   const narrative = requireObject(plan.narrative, "$.narrative");
   requireString(narrative.framework, "$.narrative.framework", { max: 100 });
@@ -444,20 +404,19 @@ function validatePagination(plan, slideIds) {
   if (budgets.length !== slideIds.size || budgets.some((budget, index) => budget.slideId !== plan.slides[index].id)) {
     fail("E_PAGINATION_COVERAGE", "$.pagination.pageBudgets must cover slides in order", { path: "$.pagination.pageBudgets" });
   }
-  const byId = new Map(budgets.map((budget) => [budget.slideId, budget]));
+  const previousBudgets = new Map();
   for (const [index, budget] of budgets.entries()) {
     const path = `$.pagination.pageBudgets[${index}]`;
-    const keep = requireArray(budget.mustKeepTogether, `${path}.mustKeepTogether`);
-    requireUnique(keep.map((id) => ({ id })), (item) => item.id, `${path}.mustKeepTogether`);
+    requireUnique(budget.mustKeepTogether, id => id, `${path}.mustKeepTogether`);
     if (budget.continuationOf !== undefined) {
-      const previousIndex = plan.slides.findIndex((slide) => slide.id === budget.continuationOf);
-      if (previousIndex < 0 || previousIndex >= index) fail("E_PAGINATION_CONTINUATION", `${path}.continuationOf must reference an earlier slide`, { path: `${path}.continuationOf` });
-      const previous = byId.get(budget.continuationOf);
+      const previous = previousBudgets.get(budget.continuationOf);
+      if (!previous) fail("E_PAGINATION_CONTINUATION", `${path}.continuationOf must reference an earlier slide`, { path: `${path}.continuationOf` });
       if (!budget.canSplit || !previous?.canSplit || !budget.semanticBreak) {
         fail("E_PAGINATION_CONTINUATION", `${path} requires canSplit and semanticBreak on both continuation pages`, { path });
       }
     }
     if (budget.canSplit && !budget.semanticBreak) fail("E_PAGINATION_CONTINUATION", `${path}.semanticBreak is required when canSplit is true`, { path: `${path}.semanticBreak` });
+    previousBudgets.set(budget.slideId, budget);
     const supportCount = primarySupportCount(plan.slides[index]);
     if (supportCount > budget.maxPrimarySupports) {
       fail("E_PAGINATION_BUDGET", `${path}.maxPrimarySupports is below the declared primary support count`, {
