@@ -106,5 +106,5 @@ export function renderChartPreview(chart, tokens, id) {
     }
     if (names.length > 1) names.forEach((name, i) => parts.push(text(30 + i * 145, height - 18, name, "start", palette[i])));
   }
-  return { ...model, html: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="100%" height="100%" role="img" aria-label="${escapeHtml(rows.map((r) => `${r.label}: ${r.values.join(", ")}`).join("; "))}" style="font-family:${escapeHtml(tokens.fonts.body)}">${parts.join("")}</svg>` };
+  return { ...model, html: `<svg viewBox="0 0 ${width} ${height}" width="100%" height="100%" role="img" aria-label="${escapeHtml(rows.map((r) => `${r.label}: ${r.values.join(", ")}`).join("; "))}" style="font-family:${escapeHtml(tokens.fonts.body)}">${parts.join("")}</svg>` };
 }

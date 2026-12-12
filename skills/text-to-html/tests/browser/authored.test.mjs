@@ -59,3 +59,44 @@ test("measured group offsets and zero-height connectors are compared in page coo
   components.pop();
   assert.equal(check()[0].componentId, "line");
 });
+
+test("mobile tables and chart series preserve visible values without duplicating PPTX ids", async t => {
+  const { chromium } = await import("playwright");
+  const { pathToFileURL } = await import("node:url");
+  const { buildDeck } = await import("../../scripts/lib/render.mjs");
+  const { plan, path } = await examplePlan();
+  const dir = await mkdtemp(join(tmpdir(), "structured-"));
+  const browser = await chromium.launch();
+  t.after(async () => { await browser.close(); await rm(dir, { recursive: true, force: true }); });
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  Object.assign(plan.designIntent, { themeId: "swiss-data", writing_style: "engineering-spec", tokenOverrides: {} });
+  const slide = plan.slides[1], refs = ["source-brief"];
+  const claim = text => ({ text, factStatus: "provided", sourceRefs: refs });
+  slide.intent = slide.layoutArchetype = "table-chart-diagram";
+  slide.takeaway = "周一和周三各测一次";
+  const data = [{ label: "周一", series: { A: 90, B: 80 } }, { label: "周三", series: { A: 95, B: 76 } }];
+  for (const kind of ["table", "chart"]) {
+    const content = kind === "table"
+      ? { columns: ["A", "B"], rows: data.map(({ label, series }) => ({ label, values: Object.values(series).map(n => claim(String(n))) })) }
+      : { kind: "groupedBar", data: data.map(item => ({ ...item, claim: claim(item.label) })) };
+    slide.slots = { [kind]: content, caption: claim("用时按秒计") };
+    plan.designIntent.lock = buildDesignLock(plan);
+    for (const approval of Object.values(plan.review)) approval.artifactHashes = buildReviewArtifactHashes(plan);
+    const built = await buildDeck(plan, path, join(dir, kind), { browser, measureComposition: true });
+    const node = built.ir.slides[1].nodes.find(n => n.role === kind);
+    assert.ok(node.placement.box.w > 0);
+    await page.goto(pathToFileURL(built.indexPath).href + "#slide-2");
+    const reader = page.locator(".mobile-reader");
+    assert.equal(await reader.locator("[data-pptx-id]").count(), 0);
+    if (kind === "table") {
+      assert.equal(await reader.locator("th[scope=row]").count(), 2);
+      assert.deepEqual(await reader.locator("td").allTextContents(), ["90", "80", "95", "76"]);
+      assert.equal(node.content.cells.length, 9);
+    } else {
+      assert.match(await reader.innerText(), /周三\s+A 95，B 76/);
+      assert.equal(await page.locator(".native-chart svg").evaluate(svg => svg.namespaceURI), "http://www.w3.org/2000/svg");
+      assert.doesNotMatch(await readFile(built.indexPath, "utf8"), /<svg[^>]+xmlns=/);
+      assert.deepEqual(node.content.series[1].values, [80, 76]);
+    }
+  }
+});
