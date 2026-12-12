@@ -1,4 +1,4 @@
-import { extname } from "node:path";
+import { basename, extname } from "node:path";
 import { snapshot } from "../../core/ir/snapshot.mjs";
 import { expandChartElement, isNativeChartElement } from "../../lib/chart-renderer.mjs";
 import { expandDiagramElement } from "../../lib/diagram-compiler.mjs";
@@ -62,6 +62,17 @@ function shape(e) {
   return { kind: "shape", preset, ...(radii?.length === 4 && { cornerRadii: radii }) };
 }
 
+// Office uses scaled source inches. CSS offsets outside the image require
+// padding, so keep those in the Office binding instead of clamping away pixels.
+function imageCrop(s) {
+  if (s?.type !== "crop" || !(s.sourceW > 0 && s.sourceH > 0 && s.w > 0 && s.h > 0)) return;
+  const x = (s.x ?? 0) / s.sourceW, y = (s.y ?? 0) / s.sourceH;
+  const w = s.w / s.sourceW, h = s.h / s.sourceH;
+  if (x >= 0 && y >= 0 && x + w <= 1 + 1e-12 && y + h <= 1 + 1e-12) {
+    return { x, y, w: Math.min(w, 1 - x), h: Math.min(h, 1 - y) };
+  }
+}
+
 function contentFor(e, box, ctx) {
   const s = e.style ?? {};
   switch (e.type) {
@@ -88,7 +99,8 @@ function contentFor(e, box, ctx) {
     case "image":
     case "cropped-asset": {
       const fit = ctx.measurement?.style?.objectFit ?? e.sizing?.type;
-      return { kind: "image", assetRef: ctx.asset(e.src), alt: e.alt ?? e.altText ?? "",
+      const crop = e.type === "image" && imageCrop(e.sizing);
+      return { kind: "image", ...(crop && { crop }), assetRef: ctx.asset(e.src), alt: e.alt ?? e.altText ?? "",
         fit: ["cover", "contain", "none", "scale-down"].includes(fit) ? fit : "fill",
         ...(["roundRect", "ellipse"].includes(e.imageShape) && { imageShape: e.imageShape }) };
     }
@@ -117,7 +129,7 @@ export function htmlSnapshot(manifest, { measurements, localizedAssets = [], fal
   const canvas = { width, height, unit: "px",
     grid: { columns: 12, baseline: 1, gap: 0, margin: { left: 0, right: 0, top: 0, bottom: 0 } } };
   const { styles, faces, paragraph, defaultStyle } = typography(fontCatalog, tokens, files);
-  const sources = { html: { type: "html", sha256: measurements.sourceSha256, locator: "input.html", rights: "provided" } };
+  const sources = { html: { type: "html", sha256: measurements.sourceSha256, locator: basename(measurements.source || "input.html"), rights: "provided" } };
   const paths = new Map([...localizedAssets, ...fallbacks].map(a => [a.path, a]));
   const degraded = new Map(fallbacks.map(f => [f.componentId, f]));
   const assets = {}, bindings = new Map(), media = new Map();

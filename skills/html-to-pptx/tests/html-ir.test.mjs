@@ -103,3 +103,25 @@ it("keeps a CSS gap, applies bounded repairs to all text siblings and refuses mi
   entries[0].type = "shape";
   expect(repair().repairs).toEqual([]);
 });
+
+it("projects normalized image crops, retaining offsets outside the image in the Office binding", () => {
+  const src = "assets/plot.png";
+  const opts = { ...options(), localizedAssets: [{ path: src, sha256 }] };
+  opts.measurements.source = "/tmp/fixture/deck.html";
+  const sizing = { type: "crop", sourceW: 4, sourceH: 0.75, x: 1, y: 0, w: 2, h: 0.75 };
+  const source = input([{ ...box, id: "plot", type: "image", src, sizing }]);
+  const doc = htmlSnapshot(source, opts);
+  expect(doc.ir.sources.html.locator).toBe("deck.html");
+  const ir = structuredClone(doc.ir);
+  const image = ir.slides[0].nodes[0].content;
+  expect(image.crop).toEqual({ x: 0.25, y: 0, w: 0.5, h: 1 });
+  image.crop.x = 0.5;
+  const projected = projectPptx({ ...doc, ...snapshot(ir) }, source);
+  const [item] = projected.slides[0].elements;
+  expect(item.sizing.x / item.sizing.sourceW).toBeCloseTo(0.5);
+  expect(item.sizing.w).toBe(item.w);
+  sizing.x = -0.125;
+  const padded = htmlSnapshot(source, opts);
+  expect(padded.ir.slides[0].nodes[0].content.crop).toBeUndefined();
+  expect(projectPptx(padded, source).slides[0].elements[0].sizing.x).toBe(-0.125);
+});

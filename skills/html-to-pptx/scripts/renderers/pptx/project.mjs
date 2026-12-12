@@ -111,6 +111,11 @@ export function projectPptx({ ir, bindings }, source) {
         case "image":
           e.src = ir.assets[c.assetRef].path;
           if (c.alt) e.alt = c.alt;
+          if (c.crop) {
+            const sourceW = e.w / c.crop.w, sourceH = e.h / c.crop.h;
+            e.sizing = { type: "crop", sourceW, sourceH, w: e.w, h: e.h,
+              x: c.crop.x * sourceW, y: c.crop.y * sourceH };
+          }
           break;
         case "fragment":
           e.src = ir.assets[node.output.fallback.assetRef].path;
