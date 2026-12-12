@@ -32,7 +32,7 @@ class AnalysisTest(unittest.TestCase):
             else:
                 os.environ["OMP_THREAD_LIMIT"] = previous
 
-    def run_analysis(self, images, threshold=0.70):
+    def run_analysis(self, images, threshold=0.70, *options):
         temporary = tempfile.TemporaryDirectory()
         root = Path(temporary.name)
         copied = []
@@ -54,7 +54,7 @@ class AnalysisTest(unittest.TestCase):
             "--assets-dir", str(root / "assets"),
             "--annotations-dir", str(root / "reports" / "low-confidence"),
             "--langs", "eng",
-            "--ocr-threshold", str(threshold),
+            "--ocr-threshold", str(threshold), *options,
         ], capture_output=True, text=True, check=False)
         return temporary, root, result
 
@@ -87,6 +87,21 @@ class AnalysisTest(unittest.TestCase):
         data = json.loads((root / "analysis.json").read_text())
         self.assertTrue(any(item["reason"] == "low-confidence-ocr" for item in data["degradations"]))
         self.assertFalse(any(item["type"] == "text" for item in data["slides"][0]["objects"]))
+
+    def test_source_size_preserves_pixels_and_rejects_mixed_scales(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = [Path(tmp) / f"{width}.png" for width in (640, 320)]
+            for path in paths:
+                w = int(path.stem)
+                Image.new("RGB", (w, w * 9 // 16), "white").save(path)
+            temp, root, result = self.run_analysis(paths, 0.70, "--source-size")
+            self.addCleanup(temp.cleanup)
+            self.assertIn("E_PAGE_SIZE_MISMATCH", result.stderr)
+            temp, root, result = self.run_analysis(paths[:1], 0.70, "--source-size")
+            self.addCleanup(temp.cleanup)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            slide = json.loads((root / "analysis.json").read_text())["slides"][0]
+            self.assertEqual(slide["sizePx"], {"width": 640, "height": 360})
 
     def test_mixed_page_ratios_fail_closed(self):
         with tempfile.TemporaryDirectory() as temporary:

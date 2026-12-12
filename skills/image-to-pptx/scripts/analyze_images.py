@@ -2865,9 +2865,14 @@ def build_analysis(args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, 
             "all pages must share one aspect ratio within one percent",
         )
     ratio = ratios[0]
-    target_height = round(CANONICAL_WIDTH_PX / ratio)
-    target_size = (CANONICAL_WIDTH_PX, target_height)
-    slide_height_in = SLIDE_WIDTH_IN / ratio
+    if getattr(args, "source_size", False):
+        target_size = loaded[0][1].size
+        if any(image.size != target_size for _, image in loaded):
+            fail("E_PAGE_SIZE_MISMATCH", "--source-size requires identical source dimensions")
+        slide_width_in, slide_height_in = (length / 96 for length in target_size)
+    else:
+        target_size = (CANONICAL_WIDTH_PX, round(CANONICAL_WIDTH_PX / ratio))
+        slide_width_in, slide_height_in = SLIDE_WIDTH_IN, SLIDE_WIDTH_IN / ratio
     corrections = None
     if getattr(args, "corrections", None):
         from corrections import load_corrections
@@ -3028,7 +3033,7 @@ def build_analysis(args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, 
         "page": {
             "widthPx": target_size[0],
             "heightPx": target_size[1],
-            "widthIn": round(SLIDE_WIDTH_IN, 4),
+            "widthIn": round(slide_width_in, 4),
             "heightIn": round(slide_height_in, 4),
         },
     }
@@ -3044,7 +3049,7 @@ def build_analysis(args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, 
             "size": {
                 "widthPx": target_size[0],
                 "heightPx": target_size[1],
-                "widthIn": round(SLIDE_WIDTH_IN, 4),
+                "widthIn": round(slide_width_in, 4),
                 "heightIn": round(slide_height_in, 4),
             },
         },
@@ -3102,6 +3107,7 @@ def parse_args(argv: Iterable[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--model-manifest", type=Path)
     parser.add_argument("--layout-model-manifest", type=Path)
     parser.add_argument("--corrections", type=Path)
+    parser.add_argument("--source-size", action="store_true")
     return parser.parse_args(argv)
 
 

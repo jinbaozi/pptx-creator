@@ -243,6 +243,7 @@ function parseBuild(argv) {
     else if (value === "--corrections") options.corrections = argv[++index];
     else if (value === "--ocr-threshold") options.ocrThreshold = Number(argv[++index]);
     else if (value === "--max-repairs") options.maxRepairs = Number(argv[++index]);
+    else if (value === "--source-size") options.sourceSize = true;
     else if (value === "--html-package") options.htmlPackage = true;
     else if (value === "--no-html-package") options.htmlPackage = false;
     else if (value.startsWith("--")) throw cliError("E_ARGUMENT", `unknown option: ${value}`);
@@ -968,6 +969,7 @@ export async function build(options) {
       "--title", options.title || basename(inputs[0], extname(inputs[0])),
       "--langs", options.langs,
       "--ocr-threshold", String(options.ocrThreshold),
+      ...(options.sourceSize ? ["--source-size"] : []),
       ...(options.ocrProvider ? ["--ocr-provider", options.ocrProvider] : []),
       ...(options.modelManifest ? ["--model-manifest", resolve(options.modelManifest)] : []),
       ...(options.layoutModelManifest ? ["--layout-model-manifest", resolve(options.layoutModelManifest)] : []),

@@ -352,7 +352,7 @@ function sanitizedEnvironment() {
 }
 
 export async function executeBuild({ source, output, category, timeoutMs }) {
-  const args = [CLI_PATH, "build", "--output", output, "--langs", LANGS_BY_CATEGORY[category] ?? "eng", "--max-repairs", String(MATRIX_BUDGET.maxRepairs), "--no-html-package", source];
+  const args = [CLI_PATH, "build", "--source-size", "--output", output, "--langs", LANGS_BY_CATEGORY[category] ?? "eng", "--max-repairs", String(MATRIX_BUDGET.maxRepairs), "--no-html-package", source];
   return execFileAsync(process.execPath, args, {
     cwd: SKILL_ROOT,
     env: sanitizedEnvironment(),

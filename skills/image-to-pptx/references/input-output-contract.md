@@ -11,7 +11,7 @@ Limits per source:
 - width or height: 8192 pixels;
 - no remote URL input.
 
-The first page establishes the deck ratio. Analysis uses a normalized 1280-pixel-wide reference so OCR, PPT coordinates, and render comparison share one coordinate system. Original bytes are copied under `sources/` and retained with SHA-256 evidence.
+The first page establishes the deck ratio. By default, analysis uses a normalized 1280-pixel-wide reference so OCR, PPT coordinates, and render comparison share one coordinate system. Original bytes are copied under `sources/` and retained with SHA-256 evidence.
 
 ## CLI
 
@@ -23,6 +23,7 @@ node scripts/image-to-pptx.mjs build [options] IMAGE...
 --langs LANGS            eng, chi_sim+eng, auto, or another exact installed pack; default eng
 --ocr-threshold N        editable-text threshold in [0,1]; default 0.70
 --max-repairs N          bounded calibration attempts in [0,3]; default 3
+--source-size            keep original pixel dimensions at 96 dpi, requires all page sizes to match
 --html-package           emit the optional HTML package; default
 --no-html-package        skip the optional HTML package
 ```
