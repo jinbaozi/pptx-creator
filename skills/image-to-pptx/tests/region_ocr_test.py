@@ -37,6 +37,17 @@ class FakeProvider(analyze_images.OcrProvider):
 
 
 class RegionOcrTest(unittest.TestCase):
+    def test_trim_blank_ocr_padding_keeps_detector_evidence(self):
+        image = Image.new("RGB", (160, 80), "white")
+        image.paste("black", (11, 4, 33, 10))
+        lines, report = analyze_images.regional_ocr(
+            image,
+            [{"text": "Title", "confidence": 0.8, "pixelBox": {"x": 10, "y": 5, "w": 50, "h": 15}}],
+            "eng", provider=FakeProvider(), max_candidates=1, page_budget=1)
+        self.assertEqual(report[0]["selected"]["pixelBox"], {"x": 7, "y": 2, "w": 30, "h": 10})
+        self.assertEqual(lines[0]["pixelBox"], {"x": 11, "y": 4, "w": 22, "h": 6})
+        self.assertEqual(lines[0]["text"], "Title")
+
     def test_role_psm_routing_and_bounded_candidates(self):
         self.assertEqual(analyze_images.psm_for_role("title"), 7)
         self.assertEqual(analyze_images.psm_for_role("body"), 6)

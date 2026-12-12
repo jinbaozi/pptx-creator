@@ -842,6 +842,18 @@ def regional_ocr(
                 "callsUsed": calls_used,
                 "budgetLimit": budget,
             }
+    # OCR engines can report the entire padded recognition crop as a line.
+    # Preserve the raw detector result and trim only blank borders on source pixels.
+    for item in selected_lines:
+        raw = item["pixelBox"]
+        x, y, w, h = (raw[k] for k in ("x", "y", "w", "h"))
+        ink = measure_ink(image, raw).crop((x, y, x + w, y + h)).getbbox()
+        if ink is None:
+            continue
+        left, top, right, bottom = ink
+        if right - left >= w / 2 and bottom - top >= h / 2:
+            box = Box(x + left, y + top, right - left, bottom - top)
+            item.update(pixelBox=box.as_dict(), polygon=box_polygon(box))
     selected_lines.sort(key=lambda item: (item["pixelBox"]["y"], item["pixelBox"]["x"], item.get("readingOrder", 0)))
     for order, line in enumerate(selected_lines, 1):
         line["readingOrder"] = order
