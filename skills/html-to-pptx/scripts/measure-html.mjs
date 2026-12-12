@@ -1082,6 +1082,28 @@ export async function measureHtmlFile(inputPath, options = {}) {
         };
       }
 
+      const metricsCanvas = document.createElement("canvas").getContext("2d");
+      const ascents = new Map();
+      function singleLineBaseline(node, style, rect) {
+        if (!metricsCanvas || style.transform !== "none" || style.writingMode !== "horizontal-tb"
+          || parseFloat(style.paddingTop) || parseFloat(style.borderTopWidth)) return;
+        const child = node.childNodes.length === 1 && node.firstElementChild ? node.firstElementChild : node;
+        if (child.childNodes.length !== 1 || child.firstChild.nodeType !== Node.TEXT_NODE) return;
+        const css = child === node ? style : getComputedStyle(child);
+        if (css.fontSize !== style.fontSize || css.transform !== "none") return;
+        const range = document.createRange();
+        range.selectNodeContents(child.firstChild);
+        const rects = [...range.getClientRects()].filter(r => r.width && r.height);
+        if (rects.length !== 1) return;
+        const font = `${css.fontStyle} ${css.fontWeight} ${css.fontSize} ${css.fontFamily}`;
+        if (!ascents.has(font)) {
+          metricsCanvas.font = font;
+          ascents.set(font, metricsCanvas.measureText("Hg").fontBoundingBoxAscent);
+        }
+        const baseline = rects[0].top - rect.top + ascents.get(font);
+        if (baseline > 0 && baseline <= rect.height && baseline <= 1.6 * parseFloat(css.fontSize)) return pxToPt(baseline);
+      }
+
       function inlineTextLineFragments(textNode, style) {
         const raw = String(textNode?.textContent ?? "");
         const mode = whiteSpaceMode(style?.whiteSpace);
@@ -1101,7 +1123,13 @@ export async function measureHtmlFile(inputPath, options = {}) {
           return line;
         };
         try {
-          for (let index = 0; index < raw.length; index += 1) {
+          range.selectNodeContents(textNode);
+          const boxes = range.getClientRects();
+          if (boxes.length === 1 && boxes[0].width && boxes[0].height) {
+            const line = lineForRect(boxes[0]);
+            line.start = 0;
+            line.end = raw.length;
+          } else for (let index = 0; index < raw.length; index += 1) {
             range.setStart(textNode, index);
             range.setEnd(textNode, index + 1);
             const rect = [...range.getClientRects()].find((candidate) => candidate.width > 0 && candidate.height > 0);
@@ -1412,6 +1440,7 @@ export async function measureHtmlFile(inputPath, options = {}) {
           fontStyle: style.fontStyle,
           fontVariantCaps: style.fontVariantCaps,
           lineHeight,
+          lineHeightNormal: style.lineHeight === "normal",
           display: style.display,
           writingMode: style.writingMode,
 	          listStyleType: style.listStyleType,
@@ -1621,7 +1650,8 @@ export async function measureHtmlFile(inputPath, options = {}) {
 		                const value = Number(raw);
 		                return raw !== null && Number.isFinite(value) && value >= 0 ? value : null;
 		              })(),
-		              pptxLineHeightScale: (() => {
+		              firstBaselinePt: kind === "text" ? singleLineBaseline(node, style, rect) : undefined,
+              pptxLineHeightScale: (() => {
 		                const owner = node.closest("[data-pptx-line-height-scale]");
 		                const raw = owner?.getAttribute("data-pptx-line-height-scale");
 		                const value = Number(raw);

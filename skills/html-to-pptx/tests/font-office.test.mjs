@@ -419,3 +419,15 @@ describe("font helper metadata", () => {
     });
   });
 });
+
+it("selects complete faces in CSS order and keeps substitutes distinct from installed font evidence", async () => {
+  const fonts = ["Liberation Sans", "Noto Sans CJK SC"].map((familyName, index) => fakeFace({
+    familyName, postscriptName: familyName.replaceAll(" ", ""), fullName: familyName, chars: index ? "92%字" : "92%"
+  }));
+  const catalog = await createFontMetricsCatalog({ files: ["test.ttc"], loadFontkit: async () => ({ openSync: () => ({ fonts }) }) });
+  expect(catalog.hasFont("Arial")).toBe(false);
+  expect(catalog.resolveFontFace("Arial", "9", { allowFallback: false })).toBeNull();
+  expect(catalog.resolveFontSegments("Arial, sans-serif", "92%字").map(s => [s.text, s.fontFamily]))
+    .toEqual([["92%", "Liberation Sans"], ["字", "Noto Sans CJK SC"]]);
+  expect(catalog.resolveFontFamily("Noto Sans CJK SC, Liberation Sans", "9")).toBe("Noto Sans CJK SC");
+});

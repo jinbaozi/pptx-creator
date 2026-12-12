@@ -1161,3 +1161,28 @@ describe("inline chart coverage after native conversion", () => {
     expect(() => nativeChartSpec(bad)).toThrow(/geometry/);
   });
 });
+
+describe("measured line spacing", () => {
+  function text(scale, normal = false, count = 1) {
+    const markup = '<section class="pptx-slide" data-slide-id="s"><p data-pptx-id="t">Title</p></section>';
+    const measurements = {
+      viewport: { width: 1280, height: 720 }, slides: [{ slideIndex: 0, slideId: "s" }],
+      elements: [{ id: "t", kind: "text", tagName: "p", slideId: "s", slideIndex: 0, x: 1, y: 1, w: 3, h: 1,
+        px: { x: 96, y: 96, w: 288, h: 96 }, text: "Title", renderedLineCount: count, replica: {},
+        semantics: { pptxLineHeightScale: scale, firstBaselinePt: 17 },
+        style: { fontFamily: "Arial", fontSize: 18, lineHeight: 22, lineHeightNormal: normal, paddingTop: 0,
+          paddingRight: 0, paddingBottom: 0, paddingLeft: 0, fontWeight: 400, color: "#111111" } }]
+    };
+    return convertHtmlToManifest(markup, { measurements, forceMeasured: true, designMode: "replica" })
+      .slides[0].elements.find(e => e.id === "t").style;
+  }
+  it("distinguishes an implicit line pitch from explicit scale 1 and leaves CSS zero margins zero", () => {
+    expect(text(null)).toMatchObject({ lineHeightPt: 22, firstBaselinePt: 17, margin: 0 });
+    expect(text(null)).not.toHaveProperty("pptxLineHeight");
+    expect(text(1)).toMatchObject({ lineHeightPt: 22, pptxLineHeight: 1.2222 });
+    expect(text(1)).not.toHaveProperty("firstBaselinePt");
+    expect(text(0.75).lineHeightPt).toBe(16.5);
+    expect(text(null, true)).not.toHaveProperty("lineHeightPt");
+    expect(text(null, false, 2)).not.toHaveProperty("firstBaselinePt");
+  });
+});

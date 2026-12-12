@@ -65,9 +65,14 @@ function textOptions(element, design, language) {
   const style = resolveValue(element.style ?? {}, design.tokens);
   const typography = style.typography ?? {};
   const fontWeight = style.fontWeight ?? typography.fontWeight ?? 400;
+  const fontSize = style.fontSize ?? typography.fontSize ?? design.tokens.typography.body.fontSize;
+  // The LibreOffice drawing renderer reserves 0.2 em below an exact first line.
+  // Compensate only a measured single line. Wrapped text keeps its measured pitch.
+  const lineSpacing = style.firstBaselinePt > 0 && !element.text?.includes("\n")
+    ? style.firstBaselinePt + fontSize * 0.2 : style.lineHeightPt;
   const options = {
     fontFace: primaryFontFamily(style.fontFamily ?? typography.fontFamily ?? design.tokens.typography.body.fontFamily, "Arial", element.text),
-    fontSize: style.fontSize ?? typography.fontSize ?? design.tokens.typography.body.fontSize,
+    fontSize,
     lang: language,
     bold: Boolean(fontWeight >= 700 || style.bold),
     italic: Boolean(style.italic),
@@ -77,7 +82,8 @@ function textOptions(element, design, language) {
     align: style.align ?? "left",
     valign: style.valign ?? "top",
     charSpacing: style.charSpacing,
-    lineSpacingMultiple: style.pptxLineHeight ?? style.lineHeight ?? typography.lineHeight,
+    ...(lineSpacing > 0 ? { lineSpacing }
+      : style.lineHeightNormal ? {} : { lineSpacingMultiple: style.pptxLineHeight ?? style.lineHeight ?? typography.lineHeight }),
     // Every text box is authored with an explicit geometry/line policy.  Do
     // not let PowerPoint or another viewer shrink or resize it implicitly.
     fit: "none",
@@ -256,7 +262,8 @@ function richRunOptions(run, design, language, fallbackText = "") {
   const options = {
     fontFace: primaryFontFamily(style.fontFamily ?? design.tokens.typography.body.fontFamily, "Arial", fallbackText),
     ...(Number.isFinite(Number(style.fontSize)) ? { fontSize: Number(style.fontSize) } : {}),
-    ...(Number.isFinite(fontWeight) ? { bold: fontWeight >= 700 } : {}),
+    ...(Number.isFinite(fontWeight) ? { bold: fontWeight >= 700 ||
+      (fontWeight >= 600 && /bold/i.test(source.resolvedPostscriptName ?? "")) } : {}),
     ...(style.fontStyle ? { italic: ["italic", "oblique"].includes(String(style.fontStyle).toLowerCase()) } : {}),
     ...(style.color ? { color: hex(style.color, design.tokens.colors.text) } : {}),
     ...(style.transparency !== undefined ? { transparency: Number(style.transparency) } : {}),

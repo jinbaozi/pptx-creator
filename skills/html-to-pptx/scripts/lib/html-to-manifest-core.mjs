@@ -563,7 +563,8 @@ function replicaTextMargin(style) {
   const values = [style.paddingTop, style.paddingRight, style.paddingBottom, style.paddingLeft].map((value) =>
     typeof value === "number" && Number.isFinite(value) ? Math.max(0, value) : null
   );
-  return values.every((value) => value !== null) && values.some((value) => value > 0) ? values : 0.02;
+  if (values.some(value => value === null)) return 0.02;
+  return values.some(value => value > 0) ? values : 0;
 }
 
 function applyTextTransform(text, transform) {
@@ -2011,7 +2012,7 @@ function replicaTextRuns(measurement, style) {
 function replicaTextElement(id, measurement, options = {}) {
   const style = cssStyle(measurement);
   const bullet = replicaTextBullet(style);
-  const rawLineHeight = Number.isFinite(Number(style.lineHeight)) && Number(style.fontSize) > 0
+  const rawLineHeight = Number.isFinite(style.lineHeight) && style.lineHeight > 0 && Number(style.fontSize) > 0
     ? Number((Number(style.lineHeight) / Number(style.fontSize)).toFixed(4))
     : undefined;
   const tagName = String(measurement?.tagName ?? "").toLowerCase();
@@ -2021,11 +2022,12 @@ function replicaTextElement(id, measurement, options = {}) {
     && !String(text).includes("\n")
     && Number(rawLineHeight) > 1.4;
   const semantics = measurement?.semantics ?? {};
-  const lineHeightScale = Number(semantics.pptxLineHeightScale);
+  const scale = semantics.pptxLineHeightScale;
+  const explicitScale = Number.isFinite(scale) && scale >= 0.5 && scale <= 1.5;
   const lineHeight = normalizeSingleLineHeader ? 1.2 : rawLineHeight;
-  const pptxLineHeight = Number.isFinite(lineHeightScale)
-    ? Number((Number(lineHeight) * lineHeightScale).toFixed(4))
-    : undefined;
+  // Computed lengths are already in pt. Office percentage spacing multiplies
+  // the selected face's natural line box, not the CSS font size.
+  const measured = !normalizeSingleLineHeader && lineHeight && (explicitScale || !style.lineHeightNormal);
   const evidence = evidenceFromSemantics(semantics);
   const sourceRefs = sourceRefsFromSemantics(semantics);
   const hyperlink = measurementHyperlink(measurement);
@@ -2058,7 +2060,11 @@ function replicaTextElement(id, measurement, options = {}) {
       textDirection: replicaTextDirection(style),
       rtl: replicaTextRtl(style),
       lineHeight,
-      ...(Number.isFinite(pptxLineHeight) ? { pptxLineHeight } : {}),
+      ...(explicitScale && lineHeight ? { pptxLineHeight: Number((lineHeight * scale).toFixed(4)) } : {}),
+      ...(!explicitScale && Number.isFinite(semantics.firstBaselinePt) && semantics.firstBaselinePt > 0
+        && (measurement.renderedLineCount ?? 1) === 1 ? { firstBaselinePt: semantics.firstBaselinePt } : {}),
+      ...(measured ? { lineHeightPt: style.lineHeight * (explicitScale ? scale : 1) } : {}),
+      ...(style.lineHeightNormal && !explicitScale ? { lineHeightNormal: true } : {}),
       firstLineIndent: replicaTextIndent(style),
       textStroke: replicaTextStroke(style),
       charSpacing: style.letterSpacing,

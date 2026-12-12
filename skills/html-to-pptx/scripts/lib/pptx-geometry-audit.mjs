@@ -159,7 +159,10 @@ function postRenderSafetyFindings(manifest, slide, objectsByName, options = {}) 
   };
   const sourcePreservingReplica = ["image", "pdf"].includes(String(manifest?.metadata?.inputType ?? "").toLowerCase())
     || String(manifest?.metadata?.mode ?? "").toLowerCase() === "replica";
-  return preflightLayout(actualManifest, { strict: true, mode: sourcePreservingReplica ? "replica" : "creative" }).checks
+  return preflightLayout(actualManifest, {
+    strict: true, mode: sourcePreservingReplica ? "replica" : "creative",
+    fontCatalog: options.fontCatalog, designTokens: options.designTokens
+  }).checks
     .filter((check) => check.severity === "critical"
       && POST_RENDER_SAFETY_KINDS.has(check.type)
       && !(options.allowCompositionViolation === true && check.type === "excessive-whitespace"))

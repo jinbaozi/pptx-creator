@@ -183,7 +183,7 @@ describe("HTML -> editable PPTX visual proof", () => {
       #key-base { position: absolute; left: 0; top: 0; width: 120px; height: 180px; background: #2457E6; }
       #key-accent { position: absolute; left: 140px; top: 0; width: 120px; height: 180px; background: #FFFFFF; }
       #key-rule { position: absolute; left: 280px; top: 0; width: 120px; height: 180px; background: #2457E6; }
-      #key-title { position: absolute; left: 80px; top: 290px; color: #2457E6; font: 700 28px/1.2 Arial, sans-serif; }
+      #key-title, #shifted-title { position: absolute; left: 80px; top: 290px; color: #2457E6; font: 700 28px/1.2 Arial, sans-serif; }
       #photo { position: absolute; left: 540px; top: 96px; width: 12px; height: 12px; }
     </style></head><body><section class="pptx-slide" data-slide-id="slide-001">
       <div id="key-group" data-pptx-id="key-group" data-pptx-kind="group" data-pptx-visual-key="true">
@@ -192,6 +192,8 @@ describe("HTML -> editable PPTX visual proof", () => {
         <div id="key-rule" data-pptx-id="key-rule" data-pptx-kind="shape"></div>
       </div>
       <span id="key-title" data-pptx-id="key-title" data-pptx-kind="text">Strict fixture</span>
+      <!-- Force a target-only mismatch independent of available metric-compatible fonts. -->
+      <span id="shifted-title" style="top:370px" data-pptx-id="shifted-title" data-pptx-kind="text" data-pptx-line-height-scale="1.4">Strict fixture</span>
       <img id="photo" data-pptx-id="photo" data-pptx-kind="image" src="data:image/png;base64,${RED_1X1}" alt="photo" />
     </section></body></html>`, "utf8");
     await expect(runConversion(input, output, {
@@ -202,7 +204,8 @@ describe("HTML -> editable PPTX visual proof", () => {
     expect(comparison.summary.minimumSsim).toBeGreaterThanOrEqual(0.9);
     expect(comparison.components.components).toEqual(expect.arrayContaining([
       expect.objectContaining({id:"key-group",passed:true}),
-      expect.objectContaining({id:"key-title",passed:false,ssimThreshold:0.94,normalizedMaeThreshold:12/255})
+      expect.objectContaining({id:"key-title",passed:true,ssimThreshold:0.94,normalizedMaeThreshold:12/255}),
+      expect.objectContaining({id:"shifted-title",passed:false,ssimThreshold:0.94,normalizedMaeThreshold:12/255})
     ]));
     const source = JSON.parse(await readFile(join(output,"evidence","attempt-0","source-content-audit.json"),"utf8"));
     expect(source.passed).toBe(true);

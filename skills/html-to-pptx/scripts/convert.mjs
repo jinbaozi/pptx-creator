@@ -2085,7 +2085,7 @@ export async function runConversion(inputPath, outputPath, options = {}) {
       );
       const renderSummary = JSON.parse(rendered.stdout);
       const geometry = await auditPptxGeometry(candidatePath, manifest, {
-        manifestPath,
+        manifestPath, fontCatalog, designTokens: effectiveDesign.tokens,
         requireOrder: true,
         baseDir: outputDir
       });

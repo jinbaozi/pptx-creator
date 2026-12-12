@@ -577,6 +577,10 @@ function preferredFallbackRank(entry) {
   return index < 0 ? PREFERRED_FALLBACKS.length : index;
 }
 
+const compatibleFaces = new Map([
+  ["arial", "Liberation Sans"], ["times new roman", "Liberation Serif"], ["courier new", "Liberation Mono"]
+]);
+
 function resolveFaceEntry(entries, request, text = "", allowFallback = true) {
   const normalized = normalizeFontRequest(request, text);
   const familyMatches = entries.filter((entry) => Number.isFinite(nameMatchRank(entry, normalized)));
@@ -670,8 +674,29 @@ export async function createFontMetricsCatalog(options = {}) {
     }
     return null;
   };
-  const resolveEntry = (request, text = "", allowFallback = true) =>
-    resolveFaceEntry(entries, normalizeFontRequest(request, text), text, allowFallback);
+  const cache = new Map();
+  function resolveEntry(request, text = "", allowFallback = true) {
+    const query = normalizeFontRequest(request, text);
+    const key = JSON.stringify([query, allowFallback]);
+    if (cache.has(key)) return cache.get(key);
+    // CSS family order precedes face scoring. Substitute only when the named
+    // family is absent and a compatible installed face covers the whole cluster.
+    let match;
+    if (!query.postscriptName && !query.fullName) {
+      for (const family of splitFontFamilies(query.family)) {
+        const name = normalizedFontName(family);
+        const candidates = aliases.get(name) ?? (allowFallback && aliases.get(normalizedFontName(compatibleFaces.get(name))));
+        if (!candidates) continue;
+        const covered = candidates.filter(e => glyphCoverage(e._face, query.text).complete);
+        if (!covered.length) continue;
+        match = covered.sort((a, b) => compareFaceEntries(a, b, query))[0];
+        break;
+      }
+    }
+    match ??= resolveFaceEntry(entries, query, text, allowFallback);
+    if (cache.size < 8192) cache.set(key, match);
+    return match;
+  }
   return {
     source: "fontkit",
     faces: entries.map(publicFaceMetadata),
@@ -717,8 +742,8 @@ export async function createFontMetricsCatalog(options = {}) {
       if (!face) return null;
       const layout = face.layout(String(text ?? ""));
       const advance = (layout.positions ?? []).reduce((sum, position) => sum + Number(position.xAdvance ?? 0), 0);
-      const weightFactor = normalizeWeight(font.fontWeight ?? font.weight, 400) >= 700 ? 1.04 : 1;
-      return advance / Number(face.unitsPerEm) * Number(fontSize) * weightFactor;
+      // The selected face already accounts for the weight in its advances.
+      return advance / Number(face.unitsPerEm) * Number(fontSize);
     }
   };
 }
