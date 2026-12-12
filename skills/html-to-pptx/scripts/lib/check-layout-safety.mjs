@@ -711,13 +711,18 @@ function checkListItemCollision(slide, tokens, options = {}) {
   }
   const issues = [];
   for (const [listParentId, items] of groups) {
-    const ordered = [...items].sort((a, b) => (num(a.listIndex, Number.MAX_SAFE_INTEGER) - num(b.listIndex, Number.MAX_SAFE_INTEGER)) || num(a.y) - num(b.y));
-    for (let index = 0; index < ordered.length - 1; index += 1) {
-      const current = ordered[index];
-      const next = ordered[index + 1];
+    // A marker and its text can share a row. Scan in paint coordinates
+    // until the row ends, including later items obscured by another column.
+    items.sort((a, b) => num(a.y) - num(b.y) || num(a.x) - num(b.x));
+    for (let index = 0; index < items.length - 1; index += 1) {
+      const current = items[index];
       const measured = measuredTextResult(current, tokens, options);
       const paintedBottom = num(current.y) + Math.max(num(current.h), measured.requiredHeight);
-      if (paintedBottom <= num(next.y) + TOLERANCE_IN) continue;
+      let following = index + 1;
+      while (following < items.length && !horizontalOverlap(current, items[following])
+             && num(items[following].y) + TOLERANCE_IN < paintedBottom) following++;
+      const next = items[following];
+      if (!next || paintedBottom <= num(next.y) + TOLERANCE_IN) continue;
       issues.push({
         severity: "high",
         type: "list-item-collision",

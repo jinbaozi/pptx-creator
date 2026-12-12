@@ -58,6 +58,16 @@ function manifest() {
 }
 
 describe("public argument and safety contracts", () => {
+  it("checks numbered list rows by painted intersections across columns", () => {
+    const deck = manifest();
+    const row = (id, x, y, w) => ({ ...deck.slides[0].elements[0], id, x, y, w, listParentId: "tasks" });
+    const collisions = () => preflightLayout(deck, { strict: true, mode: "replica", inputType: "html" }).checks.filter(c => c.type === "list-item-collision");
+    deck.slides[0].elements = [row("first", 2, 1, 5), row("marker", 1, 1.1, .8), row("second", 2, 2, 5)];
+    expect(collisions()).toHaveLength(0);
+    deck.slides[0].elements[2].y = 1.2;
+    expect(collisions()).toMatchObject([{ target: "first", relatedTarget: "second" }]);
+  });
+
   it("calculates clipped fallback union and z-ordered semantic coverage without group double counting", () => {
     const manifest = {
       deck: { size: { width: 10, height: 10 } },
