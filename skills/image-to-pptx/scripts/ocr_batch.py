@@ -15,7 +15,7 @@ def _pages(data, count):
     return [{k: v[a:b] for k, v in data.items()} for a, b in zip(starts, starts[1:] + [len(pages)])]
 
 
-def recognize_batch(images, langs, psm, *, text=False):
+def recognize_batch(images, langs, psm, *, text=False, indices=None):
     def recognize(source, config):
         if text:
             return pytesseract.image_to_string(source, lang=langs, config=config)
@@ -28,7 +28,7 @@ def recognize_batch(images, langs, psm, *, text=False):
                 root = Path(directory).resolve()
                 if "\n" in str(root) or "\r" in str(root):
                     raise ValueError("unsafe OCR list path")
-                files = [root / f"{i}.png" for i in range(len(images))]
+                files = [root / f"{i}.png" for i in (range(len(images)) if indices is None else indices)]
                 for image, file in zip(images, files):
                     image.save(file, compress_level=1)
                 manifest = root / "pages.txt"

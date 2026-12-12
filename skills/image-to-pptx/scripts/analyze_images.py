@@ -812,12 +812,24 @@ def regional_ocr(
             )
         )
     prioritized.sort()
+    # Only prefetch candidates guaranteed to consume a recognition slot.
+    # Multi-pass and custom providers keep their conditional early exits.
+    prefetched = {}
+    if type(provider) is TesseractProvider and provider.backend is pytesseract and max_candidates == 1:
+        from ocr_batch import recognize_batch
+        groups = defaultdict(list)
+        for *_, index, role in prioritized[:budget]:
+            box = Box(**lines[index]["pixelBox"]).expand(4, width, height)
+            groups[psm_for_role(role)].append((index, box))
+        for psm, group in groups.items():
+            crops = [image.crop((b.x, b.y, b.right, b.bottom)).convert("RGB") for _, b in group]
+            prefetched.update((i, payload) for (i, _), payload in zip(group, recognize_batch(crops, langs, psm)))
     for _, _, _, _, _, index, role in prioritized:
         line = lines[index]
         psm = psm_for_role(role)
         source_box = Box(**line["pixelBox"]).expand(4, width, height)
         candidates: list[dict[str, Any]] = []
-        candidate_images = preprocessing_candidates(
+        candidate_images = [("original", None)] if index in prefetched else preprocessing_candidates(
             image.crop((source_box.x, source_box.y, source_box.right, source_box.bottom)),
             role,
             max_candidates,
@@ -826,7 +838,7 @@ def regional_ocr(
             if calls_used >= budget:
                 break
             calls_used += 1
-            payload = provider.recognize(crop, langs, psm)
+            payload = prefetched[index] if crop is None else provider.recognize(crop, langs, psm)
             candidate = _region_candidate_from_payload(payload, source_box, preprocess, psm, provider)
             if candidate is not None:
                 candidate["candidateOrder"] = candidate_order
@@ -2285,13 +2297,6 @@ def layout_groups(
     return result
 
 
-def write_crop(
-    image: Image.Image, box: Box, path: Path
-) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    image.crop((box.x, box.y, box.right, box.bottom)).save(path)
-
-
 def relative(path: Path, root: Path) -> str:
     return path.resolve().relative_to(root.resolve()).as_posix()
 
@@ -2945,7 +2950,10 @@ def build_analysis(args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, 
                       font_inventory=font_inventory)
     jobs = ((i, source, prepared_pages[digest]) for i, (source, digest)
             in enumerate(zip(args.images, digests), 1))
-    results = _ordered_pages(analyze, jobs, min(workers, len(args.images)), ProcessPoolExecutor)
+    # A single worker reuses the complete bounded label/font caches on repeated
+    # inputs. Each occurrence still builds its own masks, plan and font records.
+    workers = min(workers, len(unique))
+    results = _ordered_pages(analyze, jobs, workers, ProcessPoolExecutor)
     for slide, ocr, source_records, slide_runtime in results:
         if runtime is None:
             runtime = dict(slide_runtime)
@@ -3144,11 +3152,11 @@ def main() -> None:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.ocr_report.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(
-            json.dumps(analysis, ensure_ascii=False, indent=2) + "\n",
+            json.dumps(analysis, ensure_ascii=False, separators=(",", ":")) + "\n",
             encoding="utf-8",
         )
         args.ocr_report.write_text(
-            json.dumps(ocr_report, ensure_ascii=False, indent=2) + "\n",
+            json.dumps(ocr_report, ensure_ascii=False, separators=(",", ":")) + "\n",
             encoding="utf-8",
         )
         print(

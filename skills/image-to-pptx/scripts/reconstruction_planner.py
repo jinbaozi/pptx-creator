@@ -9,7 +9,7 @@ import re
 from collections import defaultdict
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 
 PLAN_VERSION = "1.0.0"
@@ -151,17 +151,6 @@ def _asset_text_overlap(
 
 def _same_page_box(left: dict[str, Any], right: dict[str, Any]) -> bool:
     return all(abs(float(left.get(key, 0)) - float(right.get(key, 0))) <= 1e-9 for key in ("x", "y", "w", "h"))
-
-
-def _box_union(refs: Iterable[dict[str, Any]]) -> dict[str, int]:
-    boxes = [item.get("pixelBox", item.get("box", {})) for item in refs if item.get("pixelBox", item.get("box"))]
-    if not boxes:
-        return {"x": 0, "y": 0, "w": 1, "h": 1}
-    left = min(float(box.get("x", 0)) for box in boxes)
-    top = min(float(box.get("y", 0)) for box in boxes)
-    right = max(float(box.get("x", 0)) + float(box.get("w", 0)) for box in boxes)
-    bottom = max(float(box.get("y", 0)) + float(box.get("h", 0)) for box in boxes)
-    return {"x": round(left), "y": round(top), "w": max(1, round(right - left)), "h": max(1, round(bottom - top))}
 
 
 def _route_editability(strategy: str, raster_count: int) -> dict[str, Any]:
