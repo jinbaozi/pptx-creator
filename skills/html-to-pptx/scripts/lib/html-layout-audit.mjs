@@ -30,6 +30,11 @@ async function loadChromium() {
   }
 }
 
+export async function launchHtmlBrowser(totalTimeoutMs = HTML_BROWSER_DEFAULTS.totalTimeoutMs) {
+  const chromium = await loadChromium();
+  return chromium.launch({ headless: true, timeout: totalTimeoutMs });
+}
+
 export async function installBrowserSecurity(page, options = {}) {
   const networkEnabled = options.networkEnabled ?? HTML_BROWSER_DEFAULTS.networkEnabled;
   await page.route("**/*", async (route) => {
@@ -56,14 +61,13 @@ export async function settleHtmlPage(page, inputPath) {
   const inputUrl = pathToFileURL(resolvedInput).href;
   await page.route(inputUrl, (route) => route.fulfill({ status: 200, contentType: "text/html", body: securedHtml }));
   await page.goto(inputUrl, { waitUntil: "load" });
-  await page.evaluate((css) => {
-    if (document.querySelector("style[data-pptx-stabilize]")) return;
-    const style = document.createElement("style");
-    style.setAttribute("data-pptx-stabilize", "true");
-    style.textContent = css;
-    document.head.appendChild(style);
-  }, STABILIZE_CSS);
-  await page.evaluate(async () => {
+  await page.evaluate(async (css) => {
+    if (!document.querySelector("style[data-pptx-stabilize]")) {
+      const style = document.createElement("style");
+      style.setAttribute("data-pptx-stabilize", "true");
+      style.textContent = css;
+      document.head.appendChild(style);
+    }
     if (document.fonts?.ready) await document.fonts.ready;
     const images = [...document.images];
     await Promise.all(images.map(async (image) => {
@@ -119,26 +123,28 @@ export async function settleHtmlPage(page, inputPath) {
       if (consecutiveMatches >= 2) return;
     }
     throw new Error("HTML layout did not stabilize across two consecutive geometry snapshots.");
-  });
+  }, STABILIZE_CSS);
 }
 
 export async function withSettledHtmlPage(inputPath, options, callback) {
-  const chromium = await loadChromium();
   const viewport = {
     width: options?.viewportWidth ?? DEFAULT_HTML_VIEWPORT.width,
     height: options?.viewportHeight ?? DEFAULT_HTML_VIEWPORT.height
   };
   const totalTimeoutMs = options?.totalTimeoutMs ?? HTML_BROWSER_DEFAULTS.totalTimeoutMs;
-  const browser = await chromium.launch({ headless: true, timeout: totalTimeoutMs });
+  const browser = options?.browser ?? await launchHtmlBrowser(totalTimeoutMs);
   let operationError = null;
+  let context;
   try {
-    const page = await browser.newPage({
+    // Share only the process. Never share page state, routing, storage or viewport.
+    context = await browser.newContext({
       viewport,
-      deviceScaleFactor: 1,
+      deviceScaleFactor: options?.deviceScaleFactor ?? 1,
       // Author scripts are stripped and blocked by CSP before loading. Keep
       // the engine enabled so deterministic measurement page.evaluate calls work.
       javaScriptEnabled: true
     });
+    const page = await context.newPage();
     page.setDefaultTimeout(totalTimeoutMs);
     page.setDefaultNavigationTimeout(totalTimeoutMs);
     await installBrowserSecurity(page, options);
@@ -161,7 +167,8 @@ export async function withSettledHtmlPage(inputPath, options, callback) {
     throw error;
   } finally {
     try {
-      await browser.close();
+      if (options?.browser) await context?.close();
+      else await browser.close();
     } catch (closeError) {
       // Preserve the actionable navigation/audit error. If browser shutdown
       // is the only failure, surface it so callers cannot publish a false pass.
@@ -178,7 +185,7 @@ export async function countConvertibleSlides(page) {
 }
 
 export async function withTemporarilyVisibleSlide(page, slideIndex, callback) {
-  const state = await page.evaluate((requestedIndex) => {
+  const state = await page.evaluate(async (requestedIndex) => {
     const explicitSlides = [...document.querySelectorAll(".pptx-slide, [data-slide]")];
     const slides = explicitSlides.length > 0
       ? explicitSlides
@@ -327,6 +334,8 @@ export async function withTemporarilyVisibleSlide(page, slideIndex, callback) {
         ["visibility", "hidden", "important"]
       ]));
     }
+    if (document.fonts?.ready) await document.fonts.ready;
+    await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
     return {
       slideIndex: requestedIndex,
       slideId: target.getAttribute("data-slide-id")
@@ -340,10 +349,6 @@ export async function withTemporarilyVisibleSlide(page, slideIndex, callback) {
 
   let callbackError = null;
   try {
-    await page.evaluate(async () => {
-      if (document.fonts?.ready) await document.fonts.ready;
-      await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
-    });
     return await callback(state);
   } catch (error) {
     callbackError = error;
@@ -379,19 +384,6 @@ export async function withTemporarilyVisibleSlide(page, slideIndex, callback) {
     } catch (error) {
       restoreError = error;
     }
-    try {
-      await page.evaluate(({ snapshots }) => {
-        const explicitSlides = [...document.querySelectorAll(".pptx-slide, [data-slide]")];
-        const slides = explicitSlides.length > 0
-          ? explicitSlides
-          : [document.querySelector(".pptx-deck") ?? document.body];
-        slides.forEach((slide, index) => {
-          if (snapshots[index]?.style === null) slide.removeAttribute("style");
-        });
-      }, state);
-    } catch (error) {
-      restoreError ??= error;
-    }
     // A failed audit/render callback is more useful than a cleanup failure;
     // cleanup still runs, while browser shutdown remains guaranteed upstream.
     if (restoreError && !callbackError) throw restoreError;
@@ -414,30 +406,18 @@ function assignScreenshots(report, screenshotsBySlide) {
   }
 }
 
-async function captureSlideScreenshots(page, report, outputDir) {
-  const screenshots = new Map();
-  if (!outputDir) return screenshots;
-  const previewDir = resolve(outputDir, "html-preview");
-  await mkdir(previewDir, { recursive: true });
-  for (const [slideIndex, slide] of report.slides.entries()) {
-    await withTemporarilyVisibleSlide(page, slideIndex, async () => {
-      const locator = page.locator(`[data-pptx-audit-slide-id="${slide.slideId}"]`).first();
-      if (await locator.count() === 0) {
-        throw new Error(`cannot locate slide ${slide.slideId} for screenshot`);
-      }
-      const safeSlideId = String(slide.slideId).replace(/[^A-Za-z0-9._-]/g, "-");
-      const fileName = `slide-${String(slideIndex + 1).padStart(3, "0")}-${safeSlideId}.png`;
-      const outputPath = join(previewDir, fileName);
-      await locator.scrollIntoViewIfNeeded({ timeout: 90_000 });
-      const box = await locator.boundingBox();
-      if (!box || box.width <= 0 || box.height <= 0) {
-        throw new Error(`slide ${slide.slideId} has no visible screenshot geometry`);
-      }
-      await page.screenshot({ path: outputPath, clip: box, animations: "disabled", timeout: 90_000 });
-      screenshots.set(slide.slideId, relative(resolve(outputDir), outputPath).replace(/\\/g, "/"));
-    });
+async function captureSlideScreenshot(page, slide, index, previewDir, outputDir) {
+  const safeSlideId = String(slide.slideId).replace(/[^A-Za-z0-9._-]/g, "-");
+  const name = `slide-${String(index + 1).padStart(3, "0")}-${safeSlideId}.png`;
+  const path = join(previewDir, name);
+  const locator = page.locator(".pptx-slide, [data-slide], body:not(:has(.pptx-slide, [data-slide]))").nth(index);
+  await locator.scrollIntoViewIfNeeded();
+  const box = await locator.boundingBox();
+  if (!box || box.width <= 0 || box.height <= 0) {
+    throw new Error(`slide ${slide.slideId} has no visible screenshot geometry`);
   }
-  return screenshots;
+  await page.screenshot({ path, clip: box, animations: "disabled" });
+  return relative(resolve(outputDir), path).replaceAll("\\", "/");
 }
 
 export async function auditHtmlPage(page, options = {}) {
@@ -475,11 +455,13 @@ export async function auditHtmlPage(page, options = {}) {
       h: Number(rect.height.toFixed(2))
     });
     const cssEscape = (value) => globalThis.CSS?.escape ? globalThis.CSS.escape(value) : String(value).replace(/["\\]/g, "\\$&");
-    const elementSelector = (node) => `[data-pptx-audit-id="${cssEscape(node.getAttribute("data-pptx-audit-id"))}"]`;
+    const identifiers = new WeakMap();
+    const auditId = node => node.getAttribute("data-pptx-audit-id") ?? identifiers.get(node);
+    const elementSelector = (node) => `[data-pptx-audit-id="${cssEscape(auditId(node))}"]`;
     const semanticId = (node) => node.getAttribute("data-pptx-id")
       || node.getAttribute("data-id")
       || node.id
-      || node.getAttribute("data-pptx-audit-id");
+      || auditId(node);
     const isVisible = (node) => {
       const style = getComputedStyle(node);
       const rect = node.getBoundingClientRect();
@@ -613,14 +595,13 @@ export async function auditHtmlPage(page, options = {}) {
     slides.forEach((slide) => {
       const slideIndex = allSlides.indexOf(slide);
       const slideId = slide.getAttribute("data-slide-id") || slide.id || `slide-${String(slideIndex + 1).padStart(3, "0")}`;
-      slide.setAttribute("data-pptx-audit-slide-id", slideId);
       const slideRect = slide.getBoundingClientRect();
       slideReports.push({ slideId, width: Number(slideRect.width.toFixed(2)), height: Number(slideRect.height.toFixed(2)), screenshot: null });
 
       const candidates = [...slide.querySelectorAll(candidateSelector)].filter((node) => isVisible(node));
       if (slide === document.body && slide.matches(candidateSelector)) candidates.unshift(slide);
       candidates.forEach((node, index) => {
-        if (!node.hasAttribute("data-pptx-audit-id")) node.setAttribute("data-pptx-audit-id", `${slideId}-element-${String(index + 1).padStart(3, "0")}`);
+        if (!auditId(node)) identifiers.set(node, `${slideId}-element-${String(index + 1).padStart(3, "0")}`);
         for (const id of new Set([node.id, node.getAttribute("data-pptx-id")].filter(Boolean))) {
           if (!globalIds.has(id)) globalIds.set(id, []);
           globalIds.get(id).push({ node, slideId });
@@ -628,7 +609,7 @@ export async function auditHtmlPage(page, options = {}) {
       });
 
       if (Math.abs(slideRect.width - 1280) > tolerance || Math.abs(slideRect.height - 720) > tolerance) {
-        if (!slide.hasAttribute("data-pptx-audit-id")) slide.setAttribute("data-pptx-audit-id", `${slideId}-canvas`);
+        if (!auditId(slide)) identifiers.set(slide, `${slideId}-canvas`);
         pushCheck(slideId, slide, "slide-size-mismatch", `Slide ${slideId} renders at ${slideRect.width.toFixed(1)}x${slideRect.height.toFixed(1)}px; creative HTML must use a 1280x720 canvas.`, {
           suggestion: { operation: "normalizeSlideCanvas", width: 1280, height: 720 }
         });
@@ -778,13 +759,13 @@ export async function auditHtmlPage(page, options = {}) {
             const horizontalImbalance = Math.abs(gaps.left - gaps.right) > slideRect.width * 0.28 && contentWidth < slideRect.width * 0.72;
             const verticalImbalance = Math.abs(gaps.top - gaps.bottom) > slideRect.height * 0.28 && contentHeight < slideRect.height * 0.72;
             if (horizontalDominant || verticalDominant) {
-              if (!slide.hasAttribute("data-pptx-audit-id")) slide.setAttribute("data-pptx-audit-id", `${slideId}-canvas`);
+              if (!auditId(slide)) identifiers.set(slide, `${slideId}-canvas`);
               pushCheck(slideId, slide, "excessive-whitespace", `Slide ${slideId} leaves a dominant empty ${horizontalDominant ? "horizontal" : "vertical"} band without an explicit spacious intent.`, {
                 rect: false,
                 suggestion: { operation: "hostReflow", axis: horizontalDominant ? "horizontal" : "vertical", contentWidth, contentHeight }
               });
             } else if (horizontalImbalance || verticalImbalance) {
-              if (!slide.hasAttribute("data-pptx-audit-id")) slide.setAttribute("data-pptx-audit-id", `${slideId}-canvas`);
+              if (!auditId(slide)) identifiers.set(slide, `${slideId}-canvas`);
               pushCheck(slideId, slide, "content-imbalance", `Slide ${slideId} has strongly asymmetric edge whitespace without an explicit whitespace intent.`, {
                 severity: "warning",
                 rect: false,
@@ -795,7 +776,7 @@ export async function auditHtmlPage(page, options = {}) {
         }
 
         for (const region of slide.querySelectorAll("[data-layout-region]")) {
-          if (!region.hasAttribute("data-pptx-audit-id")) region.setAttribute("data-pptx-audit-id", `${slideId}-region-${semanticId(region)}`);
+          if (!auditId(region)) identifiers.set(region, `${slideId}-region-${semanticId(region)}`);
           const style = getComputedStyle(region);
           if (!["flex", "grid", "inline-flex", "inline-grid"].includes(style.display)) {
             pushCheck(slideId, region, "vertical-gap-imbalance", `Layout region ${semanticId(region)} must use CSS flex or grid.`, {
@@ -821,7 +802,7 @@ export async function auditHtmlPage(page, options = {}) {
         }
 
         for (const axis of slide.querySelectorAll("[data-layout-role='axis'][data-axis-direction]")) {
-          if (!axis.hasAttribute("data-pptx-audit-id")) axis.setAttribute("data-pptx-audit-id", `${slideId}-axis-${semanticId(axis)}`);
+          if (!auditId(axis)) identifiers.set(axis, `${slideId}-axis-${semanticId(axis)}`);
           const start = pointOnGeometry(axis, false);
           const end = pointOnGeometry(axis, true);
           const direction = axis.getAttribute("data-axis-direction");
@@ -844,8 +825,8 @@ export async function auditHtmlPage(page, options = {}) {
         "svg line[marker-start]", "svg path[marker-start]", "svg polyline[marker-start]"
       ].join(","))];
       for (const connector of connectors) {
-        if (!connector.hasAttribute("data-pptx-audit-id")) {
-          connector.setAttribute("data-pptx-audit-id", `${slideId}-connector-${connectors.indexOf(connector) + 1}`);
+        if (!auditId(connector)) {
+          identifiers.set(connector, `${slideId}-connector-${connectors.indexOf(connector) + 1}`);
         }
         if (connector.getAttribute("data-layout-role") === "axis") continue;
         const sourceId = connector.getAttribute("data-source-id");
@@ -984,38 +965,44 @@ async function auditGlobalIdentifiers(page) {
   });
 }
 
-export async function auditHtmlFile(inputPath, options = {}) {
-  return withSettledHtmlPage(inputPath, options, async (page, viewport) => {
-    const slideCount = await countConvertibleSlides(page);
-    const perSlide = [];
-    for (let slideIndex = 0; slideIndex < slideCount; slideIndex += 1) {
-      perSlide.push(await withTemporarilyVisibleSlide(page, slideIndex, () =>
-        auditHtmlPage(page, {
-          ...options,
-          onlySlideIndex: slideIndex,
-          includeDuplicateChecks: false
-        })));
-    }
-    const result = mergeSlideAuditResults(perSlide);
-    result.checks.push(...await auditGlobalIdentifiers(page));
-    const report = {
-      version: HTML_LAYOUT_REPORT_VERSION,
-      source: resolve(inputPath),
-      createdAt: new Date().toISOString(),
-      viewport,
-      slides: result.slides,
-      checks: result.checks,
-      summary: {
-        criticalCount: result.checks.filter((check) => check.severity === "critical").length,
-        warningCount: result.checks.filter((check) => check.severity === "warning").length,
-        slideCount: result.slides.length,
-        blocked: result.checks.some((check) => check.severity === "critical")
+export async function auditSettledPage(page, inputPath, viewport, options, measure) {
+  const slideCount = await countConvertibleSlides(page);
+  const perSlide = [];
+  const screenshots = new Map();
+  const previewDir = options.screenshots !== false && options.outputDir && resolve(options.outputDir, "html-preview");
+  if (previewDir) await mkdir(previewDir, { recursive: true });
+  for (let index = 0; index < slideCount; index += 1) {
+    await withTemporarilyVisibleSlide(page, index, async () => {
+      // One activation for the source evidence, layout audit and DOM measurements.
+      await measure?.(index);
+      const result = await auditHtmlPage(page, { ...options, onlySlideIndex: index, includeDuplicateChecks: false });
+      perSlide.push(result);
+      if (previewDir) {
+        const slide = result.slides[0];
+        screenshots.set(slide.slideId, await captureSlideScreenshot(page, slide, index, previewDir, options.outputDir));
       }
-    };
-    const screenshots = options.screenshots === false
-      ? new Map()
-      : await captureSlideScreenshots(page, report, options.outputDir);
-    assignScreenshots(report, screenshots);
-    return report;
-  });
+    });
+  }
+  const result = mergeSlideAuditResults(perSlide);
+  result.checks.push(...await auditGlobalIdentifiers(page));
+  const criticalCount = result.checks.filter(check => check.severity === "critical").length;
+  assignScreenshots(result, screenshots);
+  return {
+    version: HTML_LAYOUT_REPORT_VERSION,
+    source: resolve(inputPath),
+    createdAt: new Date().toISOString(),
+    viewport,
+    ...result,
+    summary: {
+      criticalCount,
+      warningCount: result.checks.filter(check => check.severity === "warning").length,
+      slideCount: result.slides.length,
+      blocked: criticalCount > 0
+    }
+  };
+}
+
+export async function auditHtmlFile(inputPath, options = {}) {
+  return withSettledHtmlPage(inputPath, options, (page, viewport) =>
+    auditSettledPage(page, inputPath, viewport, options));
 }

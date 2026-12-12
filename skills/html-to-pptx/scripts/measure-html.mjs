@@ -9,6 +9,7 @@ import {
 } from "./lib/html-measurement-core.mjs";
 import { SLIDE_SIZE } from "./lib/html-to-manifest-core.mjs";
 import {
+  auditSettledPage,
   countConvertibleSlides,
   withSettledHtmlPage,
   withTemporarilyVisibleSlide
@@ -164,7 +165,7 @@ function parseArgs(argv) {
   return { ...args, input: positional[0], output: positional[1] };
 }
 
-export async function measureHtmlFile(inputPath, options = {}) {
+async function collectHtml(inputPath, options, audit) {
   const resolvedInput = resolve(inputPath);
   const sourceSha256 = createHash("sha256").update(await readFile(resolvedInput)).digest("hex");
   const viewport = {
@@ -181,6 +182,7 @@ export async function measureHtmlFile(inputPath, options = {}) {
   const replica = Boolean(options.replica);
 
   return withSettledHtmlPage(resolvedInput, {
+    browser: options.browser,
     viewportWidth: viewport.width,
     viewportHeight: viewport.height,
     javaScriptEnabled: false,
@@ -1181,7 +1183,11 @@ export async function measureHtmlFile(inputPath, options = {}) {
           || role === "title"
           || maxLines !== null
           || fontSize >= 28;
-        if (!isKeyHeading) return null;
+        if (!isKeyHeading) {
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          if (range.getClientRects().length < 2) return null;
+        }
 
         // Keep logical source order (including RTL). Different font sizes can
         // share a baseline even when their range tops differ by several pixels.
@@ -1199,6 +1205,7 @@ export async function measureHtmlFile(inputPath, options = {}) {
             }
           }
         }
+        if (!isKeyHeading && renderedLines.length < 2) return null;
         const preserveLineWhitespace = ["pre", "pre-wrap", "break-spaces"].includes(whiteSpaceMode(style?.whiteSpace));
         const renderedLineTexts = renderedLines.map((line) => normalizeTextNodeContent(
           line.text,
@@ -1755,14 +1762,16 @@ export async function measureHtmlFile(inputPath, options = {}) {
     });
     };
 
-    const slideCount = await countConvertibleSlides(page);
     const measuredSlides = [];
-    for (let slideIndex = 0; slideIndex < slideCount; slideIndex += 1) {
-      measuredSlides.push(await withTemporarilyVisibleSlide(
-        page,
-        slideIndex,
-        () => measureVisibleSlide(slideIndex)
-      ));
+    const collect = async index => measuredSlides.push(await measureVisibleSlide(index));
+    let htmlLayout;
+    if (audit) {
+      htmlLayout = await auditSettledPage(page, resolvedInput, viewport, options, collect);
+    } else {
+      const slideCount = await countConvertibleSlides(page);
+      for (let index = 0; index < slideCount; index += 1) {
+        await withTemporarilyVisibleSlide(page, index, () => collect(index));
+      }
     }
     const rawElements = {
       elements: measuredSlides.flatMap((measurement) => measurement.elements ?? []),
@@ -1778,7 +1787,7 @@ export async function measureHtmlFile(inputPath, options = {}) {
         inches: convertMeasurementPxToInches(element.px, viewport, slideSize)
       }));
 
-    return buildMeasurementsDocument({
+    const measurements = buildMeasurementsDocument({
       source: resolvedInput,
       sourceSha256,
       viewport,
@@ -1794,7 +1803,16 @@ export async function measureHtmlFile(inputPath, options = {}) {
         nodeVersion: process.version
       }
     });
+    return { htmlLayout, measurements };
   });
+}
+
+export async function inspectHtmlFile(inputPath, options = {}) {
+  return collectHtml(inputPath, options, true);
+}
+
+export async function measureHtmlFile(inputPath, options = {}) {
+  return (await collectHtml(inputPath, options, false)).measurements;
 }
 
 export async function writeMeasurements(inputPath, outputPath, options = {}) {
