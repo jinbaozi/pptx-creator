@@ -4,6 +4,8 @@ import { readJson, sha256File, sha256Text, skillRoot } from "./utils.mjs";
 
 export const RUNTIME_COMPONENT_PATHS = Object.freeze({
   packageJson: "package.json",
+  layoutDrift: "scripts/verify/geometry.mjs",
+  measureIR: "scripts/parsers/text/measure.mjs",
   textToIR: "scripts/parsers/text/slide-ir.mjs",
   htmlDocument: "scripts/renderers/html/document.mjs",
   snapshot: "scripts/core/ir/snapshot.mjs",

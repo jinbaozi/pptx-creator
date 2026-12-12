@@ -22,7 +22,7 @@ export function rankComposition(candidates, previousId = null) {
 
 /** Render each approved variant as real HTML. This is geometry selection,
  * never a claim of aesthetic preference or permission to rewrite content. */
-export async function selectMeasuredComposition({plan, outputDir, documentFor, browser: shared, timeoutMs = 90000}) {
+export async function selectMeasuredComposition({plan, outputDir, documentFor, measure, browser: shared, timeoutMs = 90000}) {
   const candidates = plan.slides.map(slide => compositionCandidates(slide, plan.design?.policy ?? {}));
   const evidence = plan.slides.map(slide => ({slideId:slide.id, candidates:[]}));
   const tempPath = join(outputDir, '.composition-candidate.html');
@@ -31,12 +31,15 @@ export async function selectMeasuredComposition({plan, outputDir, documentFor, b
   try {
     page = await browser.newPage({viewport:{width:1280,height:720}});
     await page.route(/^https?:/, route => route.abort());
-    for (let pass=0; pass<Math.max(...candidates.map(items=>items.length)); pass++) {
-      const choices = Object.fromEntries(plan.slides.map((slide,index)=>[slide.id,candidates[index][pass % candidates[index].length]]));
+    async function load(choices) {
       await writeFile(tempPath, documentFor(choices));
       await page.goto(pathToFileURL(tempPath).href, {waitUntil:'load',timeout:timeoutMs});
       await page.addStyleTag({content: ".pptx-slide { display:flex !important }"});
       await settlePage(page, timeoutMs);
+    }
+    for (let pass=0; pass<Math.max(...candidates.map(items=>items.length)); pass++) {
+      const choices = Object.fromEntries(plan.slides.map((slide,index)=>[slide.id,candidates[index][pass % candidates[index].length]]));
+      await load(choices);
       const indices = candidates.flatMap((list, i) => pass < list.length ? [i] : []);
       const batch = await page.evaluate(inspectLayout, indices);
       for (const [offset, inspected] of batch.entries()) {
@@ -54,7 +57,12 @@ export async function selectMeasuredComposition({plan, outputDir, documentFor, b
     let previousId=null;
     const choices={};
     for(const item of evidence){const best=rankComposition(item.candidates,previousId)[0];item.selected=best.candidateId;choices[item.slideId]=best;previousId=best.id;}
-    return {choices,report:{version:'1.0.0',kind:'measured-composition',status:evidence.every(e=>e.candidates.find(c=>c.candidateId===e.selected).hardErrors===0)?'measured':'requires-revision',browserVersion:browser.version(),candidateCap:6,aestheticAssessment:'not-performed',slides:evidence}};
+    let measured;
+    if (measure) {
+      await load(choices);
+      measured = await measure(page);
+    }
+    return {choices, doc: measured?.doc, report:{...(measured && { ir: measured.measurement }), version:'1.0.0',kind:'measured-composition',status:evidence.every(e=>e.candidates.find(c=>c.candidateId===e.selected).hardErrors===0)?'measured':'requires-revision',browserVersion:browser.version(),candidateCap:6,aestheticAssessment:'not-performed',slides:evidence}};
   } finally {
     try {
       if (shared) await page?.close();

@@ -17,6 +17,7 @@ import { buildRuntimeProvenance } from "./runtime-provenance.mjs";
 import { buildVisualScorecard } from "./scorecard.mjs";
 import { selectMeasuredComposition } from "./composition.mjs";
 import { buildLayoutVariantPlan } from "./layout-variants.mjs";
+import { measureDocument } from "../parsers/text/measure.mjs";
 import { planToIR } from "../parsers/text/slide-ir.mjs";
 import { htmlDocument } from "../renderers/html/document.mjs";
 import { compileTokenCss } from "./token-compiler.mjs";
@@ -265,7 +266,7 @@ export async function buildDeck(plan, planPath, outputDir, options = {}) {
   const doc = planToIR(plan, renderPlan, theme, tokens, assetRecords);
   const policy = renderPlan.design.policy;
   const layouts = renderPlan.slides.map(({ type, composition }) => ({ type, composition, goal: renderPlan.positioning.goal }));
-  const documentFor = choices => htmlDocument(doc, layouts, buildLayoutVariantPlan(renderPlan.slides, policy, choices), policy, options.repairLevel ?? 0);
+  const documentFor = (choices, selected = doc) => htmlDocument(selected, layouts, buildLayoutVariantPlan(renderPlan.slides, policy, choices), policy, options.repairLevel ?? 0);
   const narrativeDiagnostics = analyzeNarrative(plan);
   const paginationDiagnostics = analyzePagination(plan);
   const contentBudget = contentBudgetReport(paginationDiagnostics);
@@ -284,11 +285,13 @@ export async function buildDeck(plan, planPath, outputDir, options = {}) {
   await copyFile(join(skillRoot, "assets", "deck.js"), join(resolvedOutput, "assets", "deck.js"));
   await writeFile(join(resolvedOutput, "assets", "design-tokens.css"), compileTokenCss(tokens, doc), "utf8");
   const composition = options.measureComposition
-    ? await selectMeasuredComposition({browser:options.browser, timeoutMs:options.timeoutMs, plan:renderPlan, outputDir:resolvedOutput, documentFor})
+    ? await selectMeasuredComposition({browser:options.browser, timeoutMs:options.timeoutMs, plan:renderPlan, outputDir:resolvedOutput, documentFor,
+      measure: page => measureDocument(page, doc) })
     : {choices: {}, report:{version:"1.0.0",kind:"measured-composition",status:"not-run",aestheticAssessment:"not-performed",slides:[]}};
-  await writeJson(join(resolvedOutput, "slide-ir.json"), doc.ir);
+  const finalDoc = composition.doc ?? doc;
+  await writeJson(join(resolvedOutput, "slide-ir.json"), finalDoc.ir);
   await writeJson(join(resolvedOutput, "composition-report.json"), composition.report);
-  await writeFile(join(resolvedOutput, "index.html"), documentFor(composition.choices), "utf8");
+  await writeFile(join(resolvedOutput, "index.html"), documentFor(composition.choices, finalDoc), "utf8");
   await writeFile(join(resolvedOutput, "speaker-notes.md"), renderSpeakerNotes(renderPlan, doc.authored), "utf8");
   await copyFile(resolve(planPath), join(resolvedOutput, "presentation-plan.source.json"));
   await writeJson(join(resolvedOutput, "presentation-plan.json"), plan);
@@ -319,6 +322,7 @@ export async function buildDeck(plan, planPath, outputDir, options = {}) {
     indexPath: join(resolvedOutput, "index.html"),
     assetRecords,
     tokens,
+    ir: finalDoc.ir,
     planVersion: plan.version
   };
 }

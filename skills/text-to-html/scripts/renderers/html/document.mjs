@@ -42,7 +42,7 @@ function renderSlide(doc, slide, layout, variant, order, density) {
     const { factStatus } = bindings[node.id];
     const claim = { factStatus, sourceRefs: refs(node), text: value(node.content) };
     const extra = node === title ? 'data-max-lines="2"' : factStatus ? claimAttrs(claim) : "";
-    const meta = { typeTier: node.content.paragraphs[0].runs[0].styleRef, qaRegion };
+    const meta = { typeTier: node.content.paragraphs[0].runs[0].styleRef.split("-")[0], qaRegion };
     const motion = slide.motions.find(m => m.targetRef === node.id);
     const role = (node.role === "metric" ? ' data-layout-role="metric"' : "") +
       (motion ? ` data-fade="${motion.durationMs}" data-easing="${motion.easing.bezier.join(",")}"` : "");
@@ -82,7 +82,7 @@ function renderSlide(doc, slide, layout, variant, order, density) {
       const kind = c.chartType === "kpi" ? "kpiGroup" : c.chartType;
       const data = c.categories.map((label, i) => bindings[node.id].seriesMode
         ? { label, series: Object.fromEntries(c.series.map(s => [s.name, s.values[i]])) } : { label, value: c.series[0].values[i] });
-      const fonts = { body: ir.theme.styles.body.families.map(f => f.includes(" ") ? '"' + f + '"' : f).join(", ") };
+      const fonts = { body: Object.entries(ir.theme.styles).find(([key]) => key.split("-")[0] === "body")[1].families.map(f => f.includes(" ") ? '"' + f + '"' : f).join(", ") };
       const preview = renderChartPreview({ kind, data }, { colors: ir.theme.colors, fonts }, node.id);
       const label = esc(kind + "：" + c.categories.join("，"));
       const metadata = `data-pptx-chart="${esc(JSON.stringify(preview.spec))}" data-chart-label="${label}" data-source-ids="${ids([node])}" aria-label="${label}"`;

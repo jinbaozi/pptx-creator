@@ -83,8 +83,8 @@ export async function runPipeline(planPath, outputDir, options = {}, runtime = {
     }
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
       const repairLevel = attempt - 1;
-      await build(validated.plan, validated.planPath, resolvedOutput, { repairLevel, browser, timeoutMs, measureComposition: !runtime.runBrowserQa });
-      const qa = await runQa(resolvedOutput, { timeoutMs, browser });
+      const built = await build(validated.plan, validated.planPath, resolvedOutput, { repairLevel, browser, timeoutMs, measureComposition: !runtime.runBrowserQa });
+      const qa = await runQa(resolvedOutput, { timeoutMs, browser, ir: built?.ir });
       const report = await writeQaAttempt(resolvedOutput, attempt, { ...qa, attempt, repairLevel }, finalizationOptions);
       attempts.push({
         attempt,

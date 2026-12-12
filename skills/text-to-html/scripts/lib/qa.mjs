@@ -1,3 +1,4 @@
+import { layoutDrift } from "../verify/geometry.mjs";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -659,8 +660,15 @@ export async function runBrowserQa(outputDir, options = {}) {
     const slideResults = [];
     await mkdir(join(previewDir, viewport.name), { recursive: true });
     for (let index = 0; index < slideCount; index += 1) {
-      await page.evaluate((slideIndex) => window.__deck.goTo(slideIndex), index);
-      await settlePage(page, timeoutMs);
+      // Resources settled once per viewport. Only the newly active slide and
+      // its mobile reader change during navigation. Skip user-only transitions.
+      await page.waitForFunction(async slideIndex => {
+        window.__deck.goTo(slideIndex, false);
+        await Promise.all([...document.querySelectorAll(".mobile-reader img")].map(img => img.decode().catch(() => {})));
+        await document.fonts.ready;
+        await new Promise(requestAnimationFrame);
+        return true;
+      }, index, { timeout: timeoutMs });
       const inspected = await inspectActiveSlide(page);
       for (const item of inspected.findings) findings.push({ severity: "error", viewport: viewport.name, slideId: inspected.slideId, ...item });
       if (inspected.fontStatus !== "loaded") {
@@ -685,6 +693,7 @@ export async function runBrowserQa(outputDir, options = {}) {
     }
     viewportResults.push({ ...viewport, horizontal, slides: slideResults });
   }
+    if (options.ir) findings.push(...layoutDrift(options.ir, canonicalSlides));
     const navigationFinding = await checkNavigation(page, slideCount);
     if (navigationFinding) findings.push(navigationFinding);
     const print = await checkPrint(page, slideCount);

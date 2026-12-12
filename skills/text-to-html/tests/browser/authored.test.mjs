@@ -20,6 +20,21 @@ test("authored plans preserve evidence off canvas and reject new chrome or unsaf
   await writeFile(path, JSON.stringify(plan));
   const result = await runPipeline(path, out, { maxAttempts: 1 });
   assert.equal(result.status, "passed");
+  const { snapshot } = await import("../../scripts/core/ir/snapshot.mjs");
+  const { ir, sha256 } = snapshot(await readFile(join(out, "slide-ir.json"), "utf8"));
+  const report = JSON.parse(await readFile(join(out, "composition-report.json"), "utf8")).ir;
+  assert.equal(report.sha256, sha256);
+  assert.equal(ir.meta.parentSha256, report.parentSha256);
+  assert.equal(ir.meta.revision, 1);
+  assert.equal(ir.phase, report.missing.length ? "draft" : "resolved");
+  const title = ir.slides[0].nodes[0];
+  assert.ok(title.placement.box.w > 0);
+  const paragraph = title.content.paragraphs[0];
+  assert.equal(paragraph.lines.at(-1).end, [...plan.slides[0].title].length);
+  if (ir.phase === "resolved") {
+    assert.ok(Object.keys(ir.faces).length > 0);
+    for (const style of Object.values(ir.theme.styles)) assert.ok(ir.faces[style.faceRef]?.fileSha256);
+  }
   const html = await readFile(join(out, "index.html"), "utf8");
   assert.match(html, /data-design="editorial-magazine" data-writing-style="engineering-spec" data-grid-columns="12"/);
   assert.doesNotMatch(html, /slide-footer|eyebrow|cover-meta|folio|slide-decoration/);
@@ -28,4 +43,19 @@ test("authored plans preserve evidence off canvas and reject new chrome or unsaf
   await writeFile(join(out, "index.html"), html.replace("<h1 ", '<span class="eyebrow">Label</span><h1 style="transform:translateX(-18px)" '));
   const qa = await runBrowserQa(out, { viewports: [{ name: "standard", width: 1280, height: 720 }] });
   for (const code of ["E_GENERATED_CHROME", "E_SAFE_AREA"]) assert.ok(qa.findings.some(f => f.code === code), code);
+});
+
+test("measured group offsets and zero-height connectors are compared in page coordinates", async () => {
+  const { layoutDrift } = await import("../../scripts/verify/geometry.mjs");
+  const node = (id, x, y, w, h, content) => ({ id, placement: { box: { x, y, w, h } }, content });
+  const child = node("line", 12, 9, 24, 4, { kind: "connector" });
+  const group = node("group", 8, 16, 60, 48, { kind: "group", children: [child] });
+  const ir = { slides: [{ id: "s", nodes: [group] }] };
+  const components = [{ id: "group", box: group.placement.box }, { id: "line", box: { x: 20, y: 27, w: 24, h: 0 } }];
+  const check = () => layoutDrift(ir, [{ slideId: "s", components }]);
+  assert.deepEqual(check(), []);
+  components[1].box.y += 1;
+  assert.equal(check()[0].code, "E_IR_LAYOUT_DRIFT");
+  components.pop();
+  assert.equal(check()[0].componentId, "line");
 });
