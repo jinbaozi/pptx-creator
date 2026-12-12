@@ -1,8 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { lintPages, policy } from "../../scripts/core/writing-styles/lint.mjs";
-import { textPages } from "../../scripts/core/writing-styles/blocks.mjs";
+import { textPages } from "../../scripts/parsers/text/plan.mjs";
 import { examplePlan } from "../helpers.mjs";
 
 const part = (text, path = "/text") => ({ text, path });
@@ -98,4 +101,22 @@ test("the CLI distinguishes content errors from invalid invocation", () => {
   assert.equal(report.status, 1);
   assert.equal(JSON.parse(report.stdout).slides.length, 3);
   assert.equal(run("invalid.txt").status, 2);
+});
+
+test("scaffolding reports the original location, preserves submitted text and keeps approval pending", t => {
+  const dir = mkdtempSync(join(tmpdir(), "draft-source-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const source = join(dir, "input.md"), output = join(dir, "draft.json");
+  writeFileSync(source, "# 测试报告\n\n## 记录\n- 赋能区域团队。\n");
+  const result = spawnSync(process.execPath, ["scripts/scaffold-plan.mjs", source, output], { encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+  const { writingReport, reviewRequired } = JSON.parse(result.stdout);
+  assert.equal(reviewRequired, true);
+  assert.equal(writingReport.blocked, true);
+  assert.equal(writingReport.issues.find(i => i.rule === "banned-word").ranges[0].path, "/slides/1/slots/points/0/text");
+  assert.doesNotMatch(result.stdout, /赋能/);
+  const plan = JSON.parse(readFileSync(output));
+  assert.equal(plan.review.content.status, "required");
+  assert.equal(plan.slides[1].slots.points[0].text, "赋能区域团队。");
+  assert.equal(plan.writingReport, undefined);
 });

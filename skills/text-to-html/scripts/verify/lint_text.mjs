@@ -4,7 +4,8 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { parseIR } from "../core/ir/value.mjs";
 import { lintPages } from "../core/writing-styles/lint.mjs";
-import { textPages } from "../core/writing-styles/blocks.mjs";
+import { textPages } from "../parsers/text/plan.mjs";
+import { irPages } from "../core/writing-styles/blocks.mjs";
 
 // Evaluate only our extractor. No page scripts, network requests or local file loads.
 export async function htmlPages(html) {
@@ -26,9 +27,14 @@ export async function htmlPages(html) {
           if (parts.some(p => p.text.trim())) {
             const list = current.closest("ol,ul");
             if (list && !lists.has(list)) lists.set(list, String(lists.size));
+            const chrome = current.matches(".eyebrow,.folio,[data-layout-role=slide-number]");
+            let role = "body";
+            if (current.matches("h1,h2")) role = "title";
+            else if (current.matches(".slide-kicker")) role = "subtitle";
+            else if (current.matches(".source-list,.quote-attribution,[data-layout-role=source]")) role = "attribution";
+            else if (chrome || current.matches(".bullet-number,.process-index,.meta-pill,.metric-label")) role = "label";
             blocks.push({ id: current.dataset.pptxId || current.id || id + "." + blocks.length,
-              role: current.matches("h1,h2") ? "title" : current.matches(".slide-kicker") ? "subtitle" : "body",
-              chrome: current.matches(".eyebrow,.folio,[data-layout-role=slide-number]"), parts, list: lists.get(list) });
+              role, chrome, parts, list: lists.get(list) });
           }
           parts = [];
         };
@@ -67,7 +73,13 @@ export async function main(args) {
     throw Error("lint_text.mjs <file.json|file.html> [--style name] [--format text|json] [--strict]");
   }
   const raw = await readFile(file, "utf8");
-  const pages = /\.json$/i.test(file) ? textPages(parseIR(raw)) : await htmlPages(raw);
+  let pages;
+  if (extname(file).toLowerCase() === ".json") {
+    const data = parseIR(raw);
+    pages = data?.phase || data?.version?.startsWith("1.0.0-draft") ? irPages(data) : textPages(data);
+  } else {
+    pages = await htmlPages(raw);
+  }
   const result = lintPages(pages, values);
   if (values.format === "json") console.log(JSON.stringify(result, null, 2));
   else {

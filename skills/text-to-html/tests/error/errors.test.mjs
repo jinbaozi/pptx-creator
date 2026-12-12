@@ -100,6 +100,10 @@ test("draft mode creates a pending preview and never publishes final QA evidence
 
   const result = await runPipeline(planPath, output, { mode: "draft" });
   assert.equal(result.status, "pending");
+  assert.equal(result.writingReport.blocked, true);
+  assert.ok(result.writingReport.issues.some(issue => issue.rule === "banned-word" && issue.slide === "slide-actions"));
+  assert.ok(result.writingReport.issues.every(issue => !("snippet" in issue)));
+  assert.deepEqual(await readJson(planPath), plan);
   const packageRecord = await readJson(join(output, "presentation-package.json"));
   assert.equal(packageRecord.validation.status, "pending");
   assert.equal((await readJson(join(output, "review-report.json"))).status, "required");

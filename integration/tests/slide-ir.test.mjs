@@ -121,7 +121,7 @@ it.each([
 });
 
 it("scans rich text, nested groups, separate table cells and chart labels in the shipped IR", async () => {
-  const { textPages } = await import("../../skills/text-to-html/scripts/core/writing-styles/blocks.mjs");
+  const { irPages } = await import("../../skills/text-to-html/scripts/core/writing-styles/blocks.mjs");
   const { lintPages } = await import("../../skills/text-to-html/scripts/core/writing-styles/lint.mjs");
   const ir = load("html");
   const [heading, group, table, chart] = ir.slides[0].nodes;
@@ -133,7 +133,7 @@ it("scans rich text, nested groups, separate table cells and chart labels in the
   table.content.cells[2].paragraphs[0].runs[0].text = "景";
   chart.content.yAxis = { title: "闭环" };
   ir.slides[0].notes = "抓手";
-  const result = lintPages(textPages(ir), { style: "engineering-spec" });
+  const result = lintPages(irPages(ir), { style: "engineering-spec" });
   expect(result.issues.map(i => i.object)).toEqual(["nested", "bar"]);
   expect(result.issues[0].ranges.map(r => r.path)).toEqual([
     "/slides/0/nodes/1/content/children/3/content/paragraphs/0/runs/0/text",

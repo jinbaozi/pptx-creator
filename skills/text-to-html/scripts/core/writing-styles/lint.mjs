@@ -55,7 +55,7 @@ export function lintPages(pages, { style = policy.default, strict = false, looku
     const rule = policy.styles[name], keynote = name === "product-keynote";
     const focus = new Set();
     let total = 0, dashes = 0, exclamations = 0, sequence = 0, previous;
-    let lastAuthored;
+    let lastAuthored, lastFocus;
     for (const block of page.blocks) {
       const { raw, text, ranges } = scan(block.parts);
       if (!text.trim()) continue;
@@ -86,7 +86,10 @@ export function lintPages(pages, { style = policy.default, strict = false, looku
       lastAuthored = add;
       total += count;
       const body = !["title", "label", "attribution", "footnote"].includes(block.role);
-      if (keynote || body) focus.add(block.focus ?? block.id);
+      if (keynote || body) {
+        focus.add(block.focus ?? block.id);
+        lastFocus = add;
+      }
       if (keynote && ["caption", "footnote"].includes(block.role)) add("keynote-caption");
       if (body && count > rule.maxItem) add("item-density", "ERROR", null, count, rule.maxItem);
       if (count > rule.warnItem) add("item-density", "WARN", null, count, rule.warnItem);
@@ -94,7 +97,7 @@ export function lintPages(pages, { style = policy.default, strict = false, looku
       if (rule.trendRequiresData && /增长|下降|上涨|下滑|提升|降低|翻倍|攀升/.test(text) &&
           !(proven && evidence.dataBound)) add("trend-evidence", "REVIEW");
     }
-    if (focus.size > rule.maxBlocks) lastAuthored("blocks", "ERROR", null, focus.size, rule.maxBlocks);
+    if (focus.size > rule.maxBlocks) lastFocus("blocks", "ERROR", null, focus.size, rule.maxBlocks);
     if (total > rule.maxPage) lastAuthored("slide-density", "ERROR", null, total, rule.maxPage);
     if (total > rule.warnPage) lastAuthored("slide-density", "WARN", null, total, rule.warnPage);
     slides.push({ id: page.id, writing_style: name, characters: total, blocks: focus.size,

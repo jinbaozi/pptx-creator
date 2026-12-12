@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { draftWritingReport } from "./parsers/text/plan.mjs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { SkillError, runCli } from "./lib/errors.mjs";
@@ -55,12 +56,14 @@ export async function runPipeline(planPath, outputDir, options = {}, runtime = {
   const build = runtime.buildDeck ?? buildDeck;
   const finalizationOptions = runtime.finalization ?? {};
   if (mode === "draft") {
+    const writingReport = draftWritingReport(validated.plan);
     const built = await build(validated.plan, validated.planPath, resolvedOutput, {
       repairLevel: 0,
       allowUnreviewed: true
     });
     return {
       status: "pending",
+      writingReport,
       mode,
       outputDir: resolvedOutput,
       entrypoint: built.indexPath,
