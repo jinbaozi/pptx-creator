@@ -53,7 +53,7 @@ except ImportError:  # pragma: no cover - exercised by doctor/error tests
     pytesseract = None
 
 import numpy as np
-from layer_recovery import analyze_layers, component_regions, infer_layers, representative_color, rgb_distances
+from layer_recovery import analyze_layers, component_regions, fit_surfaces, infer_layers, representative_color, rgb_distances
 from font_solver import (
     _ensure_face_truth,
     apply_typography_tiers,
@@ -778,6 +778,25 @@ def _line_ink(mask: Image.Image):
     return bounds
 
 
+def _decimal_retry(image, line):
+    """Re-read a compact number only if its ink contains a detached baseline mark."""
+    text = line["text"]
+    if len(text) > 12 or sum(c.isdecimal() for c in text) < 2 or any(c in text for c in ".,"):
+        return None
+    from skimage.measure import label, regionprops
+
+    box = Box(**line["pixelBox"])
+    crop = image.crop((box.x, box.y, box.right, box.bottom)).convert("L")
+    parts = regionprops(label(np.asarray(crop) < 150))
+    if not any(p.bbox[0] >= .65 * box.h and .12 * box.w < p.bbox[1] < .85 * box.w
+               and 2 <= p.area <= .12 * box.h ** 2 for p in parts):
+        return None
+    size = (round(box.w * 56 / box.h), 56)
+    enlarged = Image.new("L", (size[0] + 24, 80), 255)
+    enlarged.paste(crop.resize(size, Image.Resampling.LANCZOS), (12, 12))
+    return enlarged
+
+
 def regional_ocr(
     image: Image.Image,
     lines: list[dict[str, Any]],
@@ -796,9 +815,24 @@ def regional_ocr(
     calls_used = 0
     role_priority = {"title": 0, "section-title": 1, "body": 2, "label": 3, "badge": 3, "number": 3, "footer": 3, "caption": 4, "unknown": 5}
     prioritized = []
+    decimal_crops = {}
     for index, line in enumerate(lines):
         role = classify_line_role(line, image.size)
         box = line.get("pixelBox") or {}
+        isolated = line.get("recognitionPass", "").endswith("label-rows")
+        retry = _decimal_retry(image, line) if isolated else None
+        if retry is not None:
+            decimal_crops[index] = retry
+        elif isolated:
+            report_by_index[index] = {
+                "lineOrder": index + 1, "role": role, "psm": 6, "sourceBox": box,
+                "status": "page-detection", "reason": "isolated-label-already-measured",
+                "provider": provider.name, "candidateCount": 0, "candidates": [], "selected": None,
+                "callsUsed": calls_used, "budgetLimit": budget,
+            }
+            selected_lines[index].update(regionRole=role, regionPsm=6, regionCandidateCount=0,
+                                         regionOcrStatus="page-detection")
+            continue
         area = float(box.get("w", 0)) * float(box.get("h", 0))
         prioritized.append(
             (
@@ -819,6 +853,8 @@ def regional_ocr(
         from ocr_batch import recognize_batch
         groups = defaultdict(list)
         for *_, index, role in prioritized[:budget]:
+            if index in decimal_crops:
+                continue
             box = Box(**lines[index]["pixelBox"]).expand(4, width, height)
             groups[psm_for_role(role)].append((index, box))
         for psm, group in groups.items():
@@ -834,6 +870,9 @@ def regional_ocr(
             role,
             max_candidates,
         )
+        if index in decimal_crops:
+            psm = 7
+            candidate_images = [("baseline-mark", decimal_crops[index])]
         for candidate_order, (preprocess, crop) in enumerate(candidate_images):
             if calls_used >= budget:
                 break
@@ -841,6 +880,11 @@ def regional_ocr(
             payload = prefetched[index] if crop is None else provider.recognize(crop, langs, psm)
             candidate = _region_candidate_from_payload(payload, source_box, preprocess, psm, provider)
             if candidate is not None:
+                if index in decimal_crops:
+                    candidate["pixelBox"] = line["pixelBox"]
+                    if (_candidate_text_similarity(candidate["text"], line["text"]) != 1
+                            or not any(c in candidate["text"] for c in ".,")):
+                        continue
                 candidate["candidateOrder"] = candidate_order
                 candidates.append(candidate)
                 # A strong first result is already unique enough for this
@@ -1124,7 +1168,13 @@ def build_region_profiles(
             role = group_role or "decor"
 
         area_share = _box_area_share(union.as_dict(), page_area)
-        member_area = sum(_box_area_share(item.get("pixelBox", {}), page_area) for item in members)
+        member_area = area_share
+        if len(members) > 1:
+            # Overlapping native layers occupy a union, never multiple pages.
+            occupied = Image.new("1", (union.w, union.h))
+            for b in boxes:
+                occupied.paste(1, (b.x-union.x, b.y-union.y, b.right-union.x, b.bottom-union.y))
+            member_area = occupied.histogram()[1] / page_area
         overlap_factor = min(1.0, member_area / max(area_share, 1e-6))
         confidence = min(
             [max(0.0, min(1.0, float(item.get("confidence", 0.0)))) for item in members]
@@ -1189,6 +1239,83 @@ def build_region_profiles(
     return profiles
 
 
+def _label_boxes(image):
+    """Separate small light/dark glyphs from rules, panels and chart bars."""
+    from skimage.measure import label, regionprops
+    from skimage.morphology import dilation
+
+    gray = np.asarray(image.convert("L"))
+    boxes = []
+    for mask in (gray < 191, gray > 128):
+        components = label(mask)
+        if components.max() > 3000:
+            continue
+        glyphs = np.zeros_like(mask)
+        for part in regionprops(components):
+            y, x, end_y, end_x = part.bbox
+            w, h = end_x - x, end_y - y
+            # An opaque square bullet can otherwise be read as a letter.
+            if w == h and h >= 5 and part.area == w * h:
+                continue
+            if h <= 46 and w <= 15 * h and (min(w, h) <= 8 or part.area < .94 * w * h):
+                glyphs[part.slice] |= part.image
+        rows = label(dilation(glyphs, np.ones((3, 13), bool)))
+        for row in regionprops(rows):
+            ys, xs = np.nonzero(glyphs[row.slice])
+            if len(xs) < 12:
+                continue
+            h, w = int(np.ptp(ys)) + 1, int(np.ptp(xs)) + 1
+            if 6 <= h <= 46 and w >= max(4, .42 * h) and len(xs) < .94 * w * h:
+                y, x, _, _ = row.bbox
+                boxes.append(Box(x + int(xs.min()), y + int(ys.min()), w, h))
+    # The opposite polarity can also detect counters inside characters.
+    keep = []
+    for box in sorted(boxes, key=lambda b: -b.area):
+        if not any(overlaps(box, parent, .65) for parent in keep):
+            keep.append(box)
+            if len(keep) >= 64:
+                break
+    return sorted(keep, key=lambda b: (b.y, b.x))
+
+
+def _read_label_rows(image, boxes, langs, provider):
+    """Batch contrast-normalized labels in separate rows, then undo the crop transform."""
+    pitch, padding = 72, 14
+    crops = []
+    for box in boxes:
+        window = box.expand(2, *image.size)
+        pixels = np.asarray(image.crop((window.x, window.y, window.right, window.bottom)).convert("L"))
+        contrast = np.abs(pixels - np.median(pixels[[0, -1]]))
+        normalized = 255 - np.clip(contrast * 255 / max(20, np.percentile(contrast, 98)), 0, 255)
+        scale = min(38 / box.h, 1800 / window.w)
+        size = (round(window.w * scale), round(window.h * scale))
+        crop = Image.fromarray(normalized.astype(np.uint8)).resize(size, Image.Resampling.LANCZOS)
+        crops.append((window, crop))
+    sheet = Image.new("L", (max(c.width for _, c in crops) + 2 * padding, pitch * len(crops)), 255)
+    for i, (_, crop) in enumerate(crops):
+        sheet.paste(crop, (padding, i * pitch + (pitch - crop.height) // 2))
+    payload = provider.recognize(sheet, langs, 6)
+    for i, text in enumerate(payload["text"]):
+        if not text.strip():
+            continue
+        x, y, w, h = (int(payload[key][i]) for key in ("left", "top", "width", "height"))
+        row = (y + h // 2) // pitch
+        if row >= len(crops) or y < row * pitch or y + h > (row + 1) * pitch:
+            payload["text"][i] = ""
+            continue
+        window, crop = crops[row]
+        dx = x - padding
+        dy = y - row * pitch - (pitch - crop.height) // 2
+        sx, sy = window.w / crop.width, window.h / crop.height
+        box = Box(window.x + round(dx * sx), window.y + round(dy * sy),
+                  max(1, round(w * sx)), max(1, round(h * sy))).clamp(*image.size)
+        payload["left"][i], payload["top"][i] = box.x, box.y
+        payload["width"][i], payload["height"][i] = box.w, box.h
+        payload["block_num"][i] = row + 1
+        payload["par_num"][i] = payload["line_num"][i] = 1
+    return payload
+
+
 def ocr_lines(
     image: Image.Image,
     langs: str,
@@ -1212,10 +1339,10 @@ def ocr_lines(
     )
 
     def recognize_pass(
-        source: Image.Image,
+        payload: dict,
         pass_name: str,
     ) -> tuple[list[dict[str, Any]], list[tuple[dict[str, Any], list[dict[str, Any]]]]]:
-        payload = provider.recognize(source, langs, 11)
+        provenance = "isolated-label-psm-6" if pass_name == "label-rows" else "whole-page-psm-11-preliminary"
         pass_words: list[dict[str, Any]] = []
         grouped: dict[tuple[int, int, int], list[dict[str, Any]]] = defaultdict(list)
         count = len(payload.get("text", []))
@@ -1241,7 +1368,7 @@ def ocr_lines(
             word = {
                 "text": text,
                 "evidenceStage": "page-detection",
-                "provenance": "whole-page-psm-11-preliminary",
+                "provenance": provenance,
                 "confidence": round(confidence, 4),
                 "pixelBox": box.as_dict(),
                 "polygon": box_polygon(box),
@@ -1277,7 +1404,7 @@ def ocr_lines(
                     {
                         "text": text,
                         "evidenceStage": "page-detection",
-                        "provenance": "whole-page-psm-11-preliminary",
+                        "provenance": provenance,
                         "confidence": round(confidence, 4),
                         "pixelBox": box.as_dict(),
                         "polygon": box_polygon(box),
@@ -1300,7 +1427,7 @@ def ocr_lines(
             )
         return pass_words, pass_lines
 
-    words, primary_pairs = recognize_pass(image, "primary")
+    words, primary_pairs = recognize_pass(provider.recognize(image, langs, 11), "primary")
     lines = [line for line, _ in primary_pairs]
 
     # A second, deliberately narrow pass recovers small light/red labels that can
@@ -1309,7 +1436,7 @@ def ocr_lines(
     # replace primary text or invent overlapping alternatives.
     red_channel = image.convert("RGB").getchannel("R")
     red_binary = red_channel.point(lambda value: 255 if value > 130 else 0)
-    _, secondary_pairs = recognize_pass(red_binary, "red-threshold-130")
+    _, secondary_pairs = recognize_pass(provider.recognize(red_binary, langs, 11), "red-threshold-130")
     accepted_boxes = [
         Box(**line["pixelBox"])
         for line in lines
@@ -1325,6 +1452,34 @@ def ocr_lines(
         lines.append(line)
         words.extend(line_words)
         accepted_boxes.append(box)
+
+    # At small resolutions PSM 11 often ignores table cells and labels inside
+    # flowchart borders. One additional pass isolates their ink without making
+    # small characters or padding part of the output coordinates.
+    if type(provider) is TesseractProvider and provider.backend is pytesseract and max(image.size) < 1024:
+        boxes = _label_boxes(image)
+        if boxes:
+            payload = _read_label_rows(image, boxes, langs, provider)
+            _, pairs = recognize_pass(payload, "label-rows")
+            for line, observed in pairs:
+                source_box = boxes[line["block"] - 1]
+                if line["confidence"] < max(.70, threshold) or not any(c.isalnum() for c in line["text"]):
+                    continue
+                if len(line["text"]) == 1:
+                    # A solitary digit needs both strong OCR and table-like column evidence.
+                    aligned = any(other != source_box and abs(other.x - source_box.x) <= source_box.h / 2
+                                  and .5 <= other.h / source_box.h <= 2 for other in boxes)
+                    if not (line["text"].isdecimal() and aligned and line["confidence"] >= .90):
+                        continue
+                hits = [old for old in lines if overlaps(source_box, Box(**old["pixelBox"]), .45)]
+                previous = max(hits, key=lambda old: old["confidence"], default=None)
+                if (previous and previous["confidence"] > line["confidence"]
+                        and _box_stability(previous, source_box.as_dict()) > .60):
+                    line = dict(previous, recognitionPass=previous["recognitionPass"] + "+label-rows")
+                lines = [old for old in lines if old not in hits]
+                words.extend(observed)
+                line.update(pixelBox=source_box.as_dict(), polygon=box_polygon(source_box))
+                lines.append(line)
 
     lines.sort(key=lambda item: (item["pixelBox"]["y"], item["pixelBox"]["x"]))
     for order, line in enumerate(lines, 1):
@@ -1578,6 +1733,9 @@ def _observed_component_mask(
     box = _coerce_box(item.get("pixelBox", {}), image, expand=max(1, tolerance))
     mask = Image.new("L", image.size, 0)
     if box is None:
+        return mask
+    if "_surfaceMask" in item:
+        mask.paste(item.pop("_surfaceMask"), (item["pixelBox"]["x"], item["pixelBox"]["y"]))
         return mask
     observed = _observed_component_color(image, box, item, page_background, tolerance)
     claim_tolerance = max(
@@ -2370,6 +2528,21 @@ def analyze_slide(
             "fontTools is required for deterministic font inventory; install the pinned requirements",
         )
     shapes, connectors = exact_color_components(normalized, background, COLOR_TOLERANCE, lines, threshold)
+    # A large connected residue can contain adjacent, independently editable
+    # surfaces. Try their measured boundaries before any local raster option.
+    if target_width * target_height <= 4_000_000:
+        from reconstruction_planner import REGION_RASTER_MAX_SHARE
+        remaining = rgb_distances(normalized, background) > COLOR_TOLERANCE + OWNERSHIP_TOLERANCE_PX
+        for shape in shapes + connectors:
+            remaining &= np.asarray(_observed_component_mask(normalized, shape, background, OWNERSHIP_TOLERANCE_PX)) == 0
+        if any(b.w * b.h > REGION_RASTER_MAX_SHARE * remaining.size for b, _ in component_regions(remaining, 100)):
+            surfaces = fit_surfaces(normalized, background)
+            covered = 0
+            for item in surfaces:
+                b = Box(**item["pixelBox"])
+                covered += np.count_nonzero(remaining[b.y:b.bottom, b.x:b.right] & (np.asarray(item["_surfaceMask"]) > 0))
+            if covered > remaining.sum() / 2:
+                shapes, connectors = surfaces, []
     slide_id = f"slide-{slide_index:03d}"
     source_id = f"source-{slide_index:03d}"
     applied_corrections = []
@@ -2438,10 +2611,13 @@ def analyze_slide(
         object_id = f"{slide_id}-text-{number:03d}"
         line["id"] = object_id
         line["objectRef"] = object_id
-        if sum(character.isalnum() for character in line["text"]) < 2:
+        count = sum(character.isalnum() for character in line["text"])
+        isolated_number = (line.get("recognitionPass") == "label-rows"
+                           and line["text"].isdecimal() and line["confidence"] >= .90)
+        if count < 2 and not isolated_number:
             line["disposition"] = "ignored-nonsemantic-glyph"
             continue
-        compact_label = sum(character.isalnum() for character in line["text"]) <= 4
+        compact_label = count <= 4
         effective_threshold = max(threshold, 0.80) if compact_label else threshold
         line["disposition"] = (
             "editable-text" if line["confidence"] >= effective_threshold else "local-crop"
@@ -2564,19 +2740,11 @@ def analyze_slide(
         if tier_name in tier_fonts and font_overrides.get(f"{slide_id}-text-{number:03d}") != tier_fonts[tier_name]:
             fail("E_CORRECTION_FONT_TIER", "font corrections must explicitly cover every object in the affected typography tier")
     for number, line in enumerate(lines, 1):
-        target_box = Box(**line["pixelBox"])
-        object_id = f"{slide_id}-text-{number:03d}"
-        line["id"] = object_id
-        line["objectRef"] = object_id
-        if sum(character.isalnum() for character in line["text"]) < 2:
-            line["disposition"] = "ignored-nonsemantic-glyph"
+        if line["disposition"] == "ignored-nonsemantic-glyph":
             continue
-        compact_label = sum(character.isalnum() for character in line["text"]) <= 4
-        effective_threshold = max(threshold, 0.80) if compact_label else threshold
-        line["disposition"] = (
-            "editable-text" if line["confidence"] >= effective_threshold else "local-crop"
-        )
-        if line["confidence"] >= effective_threshold:
+        target_box = Box(**line["pixelBox"])
+        object_id = line["id"]
+        if line["disposition"] == "editable-text":
             foreground = foreground_color(normalized, target_box)
             solver_line = {**line, "color": foreground}
             solver_inventory = font_inventory

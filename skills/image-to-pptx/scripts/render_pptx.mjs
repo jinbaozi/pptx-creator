@@ -553,7 +553,14 @@ function addObject(slide, object, size, packageRoot, context = {}) {
       ...(object.shadow || object.style?.shadow ? { shadow: shadowOptions(object.shadow ?? object.style.shadow) } : {}),
       ...(shape === "roundRect" ? { rectRadius: roundedRectRadius(object, target) ?? 0.15 } : {})
     }, object);
-    slide.addShape(shape, options);
+    if (object.metadata?.traceContour) {
+      const box = object.pixelBox;
+      options.points = object.polygon.map(({ x, y }) => ({
+        x: (x - box.x) * target.w / box.w, y: (y - box.y) * target.h / box.h
+      }));
+      options.points.push({ close: true });
+    }
+    slide.addShape(options.points ? "custGeom" : shape, options);
     const gradient = object.gradient ?? object.style?.gradient ?? (object.fill && typeof object.fill === "object" ? object.fill.gradient : null);
     if (gradient && context.gradientPatches) context.gradientPatches.push({ id: object.id, gradient });
     return "shape";
