@@ -1,10 +1,10 @@
 # RFC 0001　统一 SlideIR 与三个独立技能
 
-**状态　提案待评审**　｜　2026-12-12　｜　[基准 69f7f693](https://github.com/jinbaozi/pptx-creator/tree/69f7f693ef927bab887d4e3c623e263b1456e82d)　｜　内部数据版本 1.0.0-draft.1
+**阶段二设计记录**　｜　[阶段三实施与验证](implementation.md)　｜　2026-12-12　｜　[基准 69f7f693](https://github.com/jinbaozi/pptx-creator/tree/69f7f693ef927bab887d4e3c623e263b1456e82d)　｜　内部数据版本 1.0.0-draft.1
 
 **每个模块只维护一份源码，每个技能交付一份完整可执行目录。** 三条输入路径收敛到 SlideIR，HTML 与 PPTX 各保留一个渲染实现。共享模块在开发期复制到消费目录并校验摘要。用户端只安装选中的技能，保留原有 CLI、独立测试、资源来源、失败证据和可选的 presentation-package 1.0.0 交接。
 
-本次只交付设计、契约、夹具和审查工具。当前运行时仍是基准版本。行数、时延、质量阈值分列为实测值、预算与发布条件。
+下文记录阶段二的设计与基准。模块接入情况以实施记录为准。行数、时延、质量阈值分列为实测值、预算与发布条件。
 
 | 决策 | 阶段一证据 | 本提案的约束 |
 |---|---|---|
@@ -138,11 +138,11 @@ skills/
 
 ## 5　如何审查提案
 
-在当前基准仓库安装根依赖后执行以下命令。独立下载的目录可在上级目录安装 ajv@8.17.1 后省略 --check-source。该参数只用于核对原始提交，重构后应在原基准检出中复算。
+在当前分支的仓库根执行。校验器现已读取技能内的实现。核对阶段一全部源文件摘要时，在阶段二提交 dc59de9 的独立检出中另加 --check-source。
 
 ```bash
 npm ci
-node integration/rfc/0001-slide-ir/verify.mjs --check-source
+node integration/rfc/0001-slide-ir/verify.mjs
 npm run test:integration
 ```
 
@@ -158,7 +158,7 @@ npm run test:integration
 | html-to-pptx | 6e15415a708629bc | 3 / 3 |
 | image-to-pptx | 7b7248ed88691cc1 | 3 / 3 |
 
-在基准仓库内运行 [probe-packages.mjs](probe-packages.mjs) 可复查，需根依赖及三包的本地 npm 缓存。完整摘要见 [试验记录](checks.txt)。试验包已清理，不作为发布物。此试验覆盖新增 Schema 的独立安装与验证，未移植产品模块，未测试新版 Python、浏览器、Office 或全链路渲染。
+在阶段二提交 dc59de9 运行 [probe-packages.mjs](probe-packages.mjs) 可复查当时的包，当前分支另会检查核心与包内单元测试，需根依赖及三包的本地 npm 缓存。完整摘要见 [试验记录](checks.txt)。试验包已清理，不作为发布物。此试验覆盖新增 Schema 的独立安装与验证，未移植产品模块，未测试新版 Python、浏览器、Office 或全链路渲染。
 
 ### 5.2　需要在阶段三锁定的决策
 
