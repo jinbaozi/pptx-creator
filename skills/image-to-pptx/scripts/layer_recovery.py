@@ -13,6 +13,7 @@ required; no model, network request, or implicit asset download is made.
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 from collections import Counter, deque
 from dataclasses import dataclass
@@ -162,14 +163,9 @@ def _image_digest(image: Any) -> str:
     image = _require_image(image)
     # Include mode and dimensions so equal pixel bytes from different layouts
     # cannot accidentally share a provenance digest.
-    payload = (
-        image.mode.encode("ascii", "replace")
-        + b"\0"
-        + f"{image.width}x{image.height}".encode("ascii")
-        + b"\0"
-        + image.tobytes()
-    )
-    return hashlib.sha256(payload).hexdigest()
+    digest = hashlib.sha256(f"{image.mode}\0{image.width}x{image.height}\0".encode("ascii", "replace"))
+    digest.update(image.tobytes())
+    return digest.hexdigest()
 
 
 def image_digest(image: Any) -> str:
@@ -922,6 +918,12 @@ controlled_background_repair = repair_background_holes
 recover_background = repair_background_holes
 
 
+# One immutable observation per worker, with no image object or page identity.
+# A hit rehydrates a private report. Repairs and caller masks never share data.
+_LAST_OBSERVATION: tuple[tuple, bytes] | None = None
+_MAX_OBSERVATION_BYTES = 2 * 1024 * 1024
+
+
 def analyze_layers(
     image: Any,
     *,
@@ -937,9 +939,32 @@ def analyze_layers(
 ) -> dict[str, Any]:
     """Analyze one image into a JSON-serializable layer evidence record."""
 
+    global _LAST_OBSERVATION
     source = _require_image(image)
+    digest = _image_digest(source)
+    provenance = {
+        "sourceRef": source_ref,
+        "sourceSha256": source_sha256 or digest,
+        "imageDigest": digest,
+        "algorithm": "layer-recovery",
+        "version": VERSION,
+        "coordinateSpace": "pixels",
+        "parameters": {
+            "tolerance": float(tolerance),
+            "alphaThreshold": int(alpha_threshold),
+            "minComponentArea": int(min_component_area),
+            "repair": bool(repair),
+        },
+    }
+    cacheable = not repair and mask is None and source.mode == "RGB"
+    explicit = _coerce_rgb(background) if background is not None else None
+    key = (digest, explicit, tolerance, alpha_threshold, min_component_area)
+    previous = _LAST_OBSERVATION
+    if cacheable and previous is not None and previous[0] == key:
+        return {**json.loads(previous[1]), "provenance": provenance}
+
     estimate = _estimate_background(source, tolerance=tolerance)
-    effective_background = _coerce_rgb(background) if background is not None else tuple(estimate["rgb"])
+    effective_background = explicit or tuple(estimate["rgb"])
     effective_mask = _binary_mask(mask) if mask is not None else foreground_mask(source, background=effective_background, tolerance=tolerance, alpha_threshold=alpha_threshold)
     components = label_components(effective_mask, min_area=min_component_area)
     layer_info = infer_layers(components, image_size=source.size)
@@ -951,7 +976,7 @@ def analyze_layers(
         tolerance=tolerance,
         source_ref=source_ref,
         source_sha256=source_sha256,
-    ) if repair else BackgroundRepairResult(source, Image.new("L", source.size, 0), "disabled", (), (), {"sourceRef": source_ref, "sourceSha256": source_sha256 or _image_digest(source), "algorithm": "local-median-fill", "version": VERSION})
+    ) if repair else BackgroundRepairResult(source, Image.new("L", source.size, 0), "disabled", (), (), {"sourceRef": source_ref, "sourceSha256": source_sha256 or digest, "algorithm": "local-median-fill", "version": VERSION})
 
     findings = list(layer_info["findings"])
     for record in repair_result.repairs:
@@ -961,20 +986,6 @@ def analyze_layers(
 
     foreground_pixels = sum(effective_mask.histogram()[128:])
     mask_digest = hashlib.sha256(effective_mask.tobytes()).hexdigest()
-    provenance = {
-        "sourceRef": source_ref,
-        "sourceSha256": source_sha256 or _image_digest(source),
-        "imageDigest": _image_digest(source),
-        "algorithm": "layer-recovery",
-        "version": VERSION,
-        "coordinateSpace": "pixels",
-        "parameters": {
-            "tolerance": float(tolerance),
-            "alphaThreshold": int(alpha_threshold),
-            "minComponentArea": int(min_component_area),
-            "repair": bool(repair),
-        },
-    }
     background_record = {
         "mode": "solid",
         "color": estimate["hex"] if background is None else "#{:02X}{:02X}{:02X}".format(*effective_background),
@@ -989,7 +1000,7 @@ def analyze_layers(
             "blockedCount": len(repair_result.degradations),
         },
     }
-    return {
+    report = {
         "version": VERSION,
         "kind": "image-layer-analysis",
         "background": background_record,
@@ -1008,8 +1019,13 @@ def analyze_layers(
         "findings": findings,
         "repairs": [dict(item) for item in repair_result.repairs],
         "degradations": [dict(item) for item in repair_result.degradations],
-        "provenance": provenance,
     }
+    if cacheable:
+        encoded = json.dumps(report, separators=(",", ":")).encode()
+        if len(encoded) <= _MAX_OBSERVATION_BYTES:
+            _LAST_OBSERVATION = key, encoded
+    report["provenance"] = provenance
+    return report
 
 
 analyze_image_layers = analyze_layers

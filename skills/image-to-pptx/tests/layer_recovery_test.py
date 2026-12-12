@@ -1,6 +1,7 @@
 import json
 import sys
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from PIL import Image, ImageDraw
@@ -98,6 +99,41 @@ class LayerRecoveryTest(unittest.TestCase):
         self.assertIn("stableOrder", report)
         self.assertEqual(report["provenance"]["coordinateSpace"], "pixels")
         json.dumps(report)
+
+    @patch.object(layers, "_LAST_OBSERVATION", None)
+    def test_repeated_pixels_share_only_immutable_observations(self):
+        image = Image.new("RGB", (17, 19), "white")
+        ImageDraw.Draw(image).rectangle((4, 3, 11, 13), fill="black")
+        with patch.object(layers, "label_components", wraps=layers.label_components) as label:
+            first = layers.analyze_layers(image, repair=False, source_ref="first-page", source_sha256="abc")
+            baseline = json.loads(json.dumps(first))
+            first["components"][0]["box"]["x"] = -1
+            second = layers.analyze_layers(image.copy(), repair=False, source_ref="second-page", source_sha256="def")
+            self.assertEqual(label.call_count, 1)
+            baseline["provenance"].update(sourceRef="second-page", sourceSha256="def")
+            self.assertEqual(second, baseline)
+            self.assertNotIn("provenance", json.loads(layers._LAST_OBSERVATION[1]))
+            second["stableOrder"].clear()
+            self.assertEqual(layers.analyze_layers(image, repair=False)["stableOrder"], baseline["stableOrder"])
+            image.putpixel((4, 3), (255, 255, 255))
+            changed = layers.analyze_layers(image, repair=False, source_ref="first-page", source_sha256="abc")
+            self.assertNotEqual(changed["mask"]["digest"], baseline["mask"]["digest"])
+            self.assertEqual(label.call_count, 2)
+
+    @patch.object(layers, "_LAST_OBSERVATION", None)
+    def test_observations_distinguish_parameters_and_bypass_masks_and_repairs(self):
+        image = Image.new("RGB", (12, 12), "white")
+        ImageDraw.Draw(image).rectangle((4, 4, 7, 7), fill="gray")
+        with patch.object(layers, "label_components", wraps=layers.label_components) as label:
+            for params in ({}, {"background": "white"}, {"min_component_area": 17}, {"tolerance": 230}):
+                layers.analyze_layers(image, repair=False, **params)
+            latest = layers._LAST_OBSERVATION
+            layers.analyze_layers(image, tolerance=230, repair=False, mask=Image.new("L", image.size))
+            layers.analyze_layers(image, tolerance=230, repair=True)
+            with patch.object(layers, "_MAX_OBSERVATION_BYTES", 1):
+                layers.analyze_layers(image, tolerance=10, repair=False)
+            self.assertIs(layers._LAST_OBSERVATION, latest)
+            self.assertEqual(label.call_count, 7)
 
 
 if __name__ == "__main__":
