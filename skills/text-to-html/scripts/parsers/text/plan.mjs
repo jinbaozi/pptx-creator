@@ -1,3 +1,4 @@
+import { writingPages } from "../../core/writing-styles/blocks.mjs";
 import { lintPages } from "../../core/writing-styles/lint.mjs";
 
 // Diagnostic input only. Do not turn arbitrary JSON into a presentation plan.
@@ -34,6 +35,15 @@ export function textPages(data) {
 
 // Do not echo private source excerpts into the pipeline's JSON logs.
 export function draftWritingReport(plan) {
-  const report = lintPages(textPages(plan));
+  return diagnostics(textPages(plan));
+}
+
+export function writingReport(doc) {
+  return { ...diagnostics(writingPages(doc.ir)), irSha256: doc.sha256, policySha256: doc.ir.meta.policySha256,
+    enforcement: doc.authored ? "authored" : "locked-replay" };
+}
+
+function diagnostics(pages) {
+  const report = lintPages(pages);
   return { ...report, issues: report.issues.map(({ snippet, ...location }) => location) };
 }

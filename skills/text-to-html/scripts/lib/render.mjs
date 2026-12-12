@@ -1,3 +1,5 @@
+import { writingReport } from "../parsers/text/plan.mjs";
+import { fail } from "./errors.mjs";
 import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { localizeAssets } from "./assets.mjs";
@@ -119,6 +121,7 @@ async function extensionRecord(outputDir, plan, review) {
     visualScorecard: "visual-scorecard.json",
     composition: "composition-report.json",
     slideIR: "slide-ir.json",
+    writing: "writing-report.json",
     notice: "NOTICE"
   };
   const reports = {};
@@ -289,6 +292,14 @@ export async function buildDeck(plan, planPath, outputDir, options = {}) {
       measure: page => measureDocument(page, doc) })
     : {choices: {}, report:{version:"1.0.0",kind:"measured-composition",status:"not-run",aestheticAssessment:"not-performed",slides:[]}};
   const finalDoc = composition.doc ?? doc;
+  const writing = writingReport(finalDoc);
+  await writeJson(join(resolvedOutput, "writing-report.json"), writing);
+  if (doc.authored && writing.blocked && !options.allowUnreviewed) {
+    const issues = writing.issues.filter(i => i.severity === "ERROR" || i.severity === "REVIEW");
+    fail("E_WRITING_STYLE", `${issues.length} writing issue(s) need revision or evidence before delivery`, {
+      path: "writing-report.json", details: { issues }
+    });
+  }
   await writeJson(join(resolvedOutput, "slide-ir.json"), finalDoc.ir);
   await writeJson(join(resolvedOutput, "composition-report.json"), composition.report);
   await writeFile(join(resolvedOutput, "index.html"), documentFor(composition.choices, finalDoc), "utf8");

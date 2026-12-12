@@ -14,6 +14,8 @@ export const RUNTIME_COMPONENT_PATHS = Object.freeze({
   planTheme: "scripts/core/design-system/plan-theme.mjs",
   compileTheme: "scripts/core/design-system/compile.mjs",
   contrast: "scripts/core/design-system/contrast.mjs",
+  writingPages: "scripts/core/writing-styles/blocks.mjs",
+  writingReport: "scripts/parsers/text/plan.mjs",
   writing: "scripts/core/writing-styles/lint.mjs",
   tokenCompiler: "scripts/lib/token-compiler.mjs",
   metadata: "scripts/lib/component-metadata.mjs",

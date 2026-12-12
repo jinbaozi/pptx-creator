@@ -120,3 +120,28 @@ test("scaffolding reports the original location, preserves submitted text and ke
   assert.equal(plan.slides[1].slots.points[0].text, "赋能区域团队。");
   assert.equal(plan.writingReport, undefined);
 });
+
+test("approval cannot bypass the authored writing gate and drafts retain the exact flagged claim", async t => {
+  const { buildDesignLock, buildReviewArtifactHashes } = await import("../../scripts/lib/plan.mjs");
+  const { buildDeck } = await import("../../scripts/lib/render.mjs");
+  const dir = mkdtempSync(join(tmpdir(), "writing-gate-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { plan } = await examplePlan();
+  plan.designIntent.writing_style = "engineering-spec";
+  plan.slides[0].writing_style = "product-keynote";
+  plan.designIntent.lock = buildDesignLock(plan);
+  for (const a of Object.values(plan.review)) a.artifactHashes = buildReviewArtifactHashes(plan);
+  const path = join(dir, "fixture.json");
+  writeFileSync(path, JSON.stringify(plan));
+  const rejected = join(dir, "rejected");
+  await assert.rejects(buildDeck(plan, path, rejected), e => e.code === "E_WRITING_STYLE" &&
+    e.details.issues.some(i => i.rule === "banned-word") && e.details.issues.some(i => i.rule === "slide-density"));
+  const draft = join(dir, "preview");
+  await buildDeck(plan, path, draft, { allowUnreviewed: true });
+  const report = JSON.parse(readFileSync(join(draft, "writing-report.json")));
+  assert.equal(report.blocked, true);
+  assert.equal(report.enforcement, "authored");
+  assert.ok(report.issues.every(i => !("snippet" in i)));
+  assert.ok(readFileSync(join(draft, "index.html"), "utf8").includes(plan.slides[1].takeaway));
+  assert.equal(JSON.parse(readFileSync(join(draft, "presentation-package.json"))).validation.status, "pending");
+});
