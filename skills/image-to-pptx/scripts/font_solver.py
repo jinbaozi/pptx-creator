@@ -202,6 +202,7 @@ def _coverage(cmap: set[int]) -> dict[str, bool]:
 
 def _face_record(path: Path, parse_fonttools: bool = True, face_index: int = 0) -> tuple[dict[str, Any], set[int]] | None:
     digest = _digest(path)
+    postscript_name = ""
     if TTFont is not None and parse_fonttools:
         try:
             parsed = TTFont(str(path), lazy=True, fontNumber=face_index)
@@ -210,6 +211,7 @@ def _face_record(path: Path, parse_fonttools: bool = True, face_index: int = 0) 
                 return None
             family = _font_name(parsed, (16, 1), path.stem)
             subfamily = _font_name(parsed, (17, 2), "Regular")
+            postscript_name = _font_name(parsed, (6,), "")
             os2 = parsed.get("OS/2")
             weight = int(getattr(os2, "usWeightClass", 400) or 400)
             weight = max(100, min(900, weight))
@@ -241,6 +243,8 @@ def _face_record(path: Path, parse_fonttools: bool = True, face_index: int = 0) 
         "requiredGlyphs": [],
         "missingGlyphs": [],
     }
+    if postscript_name:
+        record["postscriptName"] = postscript_name
     return record, cmap
 
 
@@ -455,6 +459,7 @@ def _ensure_face_truth(inventory: dict[str, Any], face: dict[str, Any]) -> tuple
                 raise RuntimeError(f"selected font face has no cmap: {path}")
             family = _font_name(parsed, (16, 1), path.stem)
             subfamily = _font_name(parsed, (17, 2), "Regular")
+            postscript_name = _font_name(parsed, (6,), "")
             os2 = parsed.get("OS/2")
             if os2 is None or not isinstance(getattr(os2, "usWeightClass", None), int):
                 parsed.close()
@@ -468,6 +473,7 @@ def _ensure_face_truth(inventory: dict[str, Any], face: dict[str, Any]) -> tuple
         cached = {
             "family": family,
             "subfamily": subfamily,
+            "postscriptName": postscript_name,
             "weight": weight,
             "cmap": cmap,
             "digest": digest,
@@ -477,6 +483,8 @@ def _ensure_face_truth(inventory: dict[str, Any], face: dict[str, Any]) -> tuple
     face["actualFamily"] = cached["family"]
     face["family"] = cached["family"]
     face["subfamily"] = cached["subfamily"]
+    if cached["postscriptName"]:
+        face["postscriptName"] = cached["postscriptName"]
     face["pathDigest"] = cached["digest"]
     face["runtimeIdentity"] = f"{cached['family']}|{cached['subfamily']}|{cached['digest']}|{face_index}"
     face["weight"] = cached["weight"]
@@ -527,9 +535,14 @@ def classify_text_tier(line: dict[str, Any], page_height: int) -> tuple[str, str
     # OCR often assigns the enclosing paragraph role to individual callouts.
     # Distinguish prominent caps and footer labels before sharing one font.
     text = str(line.get("text", ""))
-    if len(text) >= 4 and text.isupper():
-        if role in ("body", "text") and any(c.isdigit() for c in text):
-            return "Card Title", "uppercase-numeric-callout"
+    box = line.get("pixelBox", {})
+    if role == "title" and len(text) >= 32 and not text.isupper() and box.get("w", 0) > 18 * box.get("h", 1):
+        return "Body", "long-sentence-in-title-region"
+    if len(text) > 4 and text.isupper():
+        if role in ("body", "text"):
+            return "Card Title", "uppercase-callout"
+        if role == "label":
+            return "Section Title", "uppercase-label"
         if role == "caption" and line.get("pixelBox", {}).get("y", 0) >= page_height * 0.8:
             return "Footnote", "uppercase-footer"
     if role in direct:
@@ -591,27 +604,29 @@ def infer_alignment(line: dict[str, Any], box: dict[str, Any], page_width: int) 
     return "left", "geometry", "default-left-box-origin"
 
 
-def _target_mask(image: Image.Image, box: dict[str, Any]) -> Image.Image:
+def _target_mask(image: Image.Image, box: dict[str, Any], foreground: str = "") -> Image.Image:
     x, y = int(box["x"]), int(box["y"])
     w, h = max(1, int(box["w"])), max(1, int(box["h"]))
     crop = image.crop((x, y, x + w, y + h)).convert("RGB")
-    pixels = list(crop.getdata())
-    border = []
-    for yy in range(h):
-        for xx in range(w):
-            if xx in (0, w - 1) or yy in (0, h - 1):
-                border.append(pixels[yy * w + xx])
-    background = Counter((pixel[0] // 8, pixel[1] // 8, pixel[2] // 8) for pixel in border).most_common(1)[0][0]
-    bg = tuple(value * 8 + 4 for value in background)
-    output = Image.new("L", (w, h), 0)
-    out = output.load()
-    for yy in range(h):
-        for xx in range(w):
-            pixel = pixels[yy * w + xx]
-            distance = math.sqrt(sum((pixel[index] - bg[index]) ** 2 for index in range(3)))
-            if distance >= 18:
-                out[xx, yy] = 255
-    return output
+    # A tight OCR box can have more text than background on its own border.
+    # Sample one pixel outside it, clipping the ring at page boundaries.
+    halo = image.crop((max(0, x - 1), max(0, y - 1), min(image.width, x + w + 1),
+                       min(image.height, y + h + 1))).convert("RGB")
+    edge = list(halo.crop((0, 0, halo.width, 1)).getdata())
+    edge.extend(halo.crop((0, halo.height - 1, halo.width, halo.height)).getdata())
+    edge.extend(halo.crop((0, 0, 1, halo.height)).getdata())
+    edge.extend(halo.crop((halo.width - 1, 0, halo.width, halo.height)).getdata())
+    color, count = Counter(tuple(c // 8 for c in px) for px in edge).most_common(1)[0]
+    bg = tuple(value * 8 + 4 for value in color)
+    # Across two backgrounds, match the observed foreground to avoid treating
+    # a chart boundary as a line of type.
+    if count < len(edge) * 0.90 and foreground and len(foreground) == 7 and foreground.startswith("#"):
+        fg = tuple(bytes.fromhex(foreground[1:]))
+        tolerance = max(18, math.dist(fg, bg) * 0.55)
+        values = bytes(255 if math.dist(px, fg) <= tolerance else 0 for px in crop.getdata())
+    else:
+        values = bytes(255 if math.dist(px, bg) >= 18 else 0 for px in crop.getdata())
+    return Image.frombytes("L", crop.size, values)
 
 
 def _target_ink_metrics(mask: Image.Image) -> dict[str, float]:
@@ -854,7 +869,7 @@ def solve_text_style(
     state = page_budget or {"evaluated": 0, "limit": FONT_PAGE_BUDGET}
     state.setdefault("evaluated", 0)
     state.setdefault("limit", FONT_PAGE_BUDGET)
-    target_mask = _target_mask(image, target_box)
+    target_mask = _target_mask(image, target_box, line.get("color", ""))
     target_ink = _target_ink_metrics(target_mask)
     target_bbox = target_mask.getbbox() or (0, 0, max(1, int(target_box["w"])), max(1, int(target_box["h"])))
     target_width = max(1.0, float(target_box["w"]))

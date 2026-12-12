@@ -261,8 +261,29 @@ class MeasuredAnchorTest(unittest.TestCase):
         self.assertEqual(classify_text_tier(line, 720)[0], "Footnote")
 
 
-if __name__ == "__main__":
-    unittest.main()
+    def test_caption_and_short_labels_do_not_inherit_display_size(self):
+        subtitle = {"role": "title", "text": "Operating costs fell after the second review.",
+                    "pixelBox": {"w": 484, "h": 18}}
+        self.assertEqual(classify_text_tier(subtitle, 720)[0], "Body")
+        label = {"role": "label", "text": "Q3"}
+        heading = {**label, "text": "YEAR TOTAL"}
+        self.assertNotEqual(classify_text_tier(label, 720)[0], classify_text_tier(heading, 720)[0])
+
+    def test_dense_ink_and_chart_edges_use_source_colours(self):
+        image = Image.new("RGB", (60, 32), "white")
+        draw = ImageDraw.Draw(image)
+        box = {"x": 5, "y": 8, "w": 40, "h": 16}
+        draw.rectangle((5, 8, 44, 23), outline="black", width=2)
+        mask = font_solver._target_mask(image, box)
+        self.assertEqual(mask.getpixel((0, 0)), 255)
+        self.assertEqual(mask.getpixel((3, 3)), 0)
+        draw.rectangle((0, 0, 30, 31), fill="#BB7722")
+        draw.rectangle((17, 12, 21, 19), fill="black")
+        mask = font_solver._target_mask(image, box, "#000000")
+        self.assertEqual(mask.getpixel((13, 6)), 255)
+        self.assertEqual(mask.getpixel((22, 6)), 0)
+        self.assertEqual(mask.getpixel((32, 6)), 0)
+
 
 class CollectionFaceTest(unittest.TestCase):
     def test_collection_faces_have_distinct_identities_and_matching_renderer_indices(self):
@@ -277,6 +298,9 @@ class CollectionFaceTest(unittest.TestCase):
             for index, font in enumerate(collection.fonts):
                 for name in font['name'].names:
                     if name.nameID in (1, 16): name.string = f'Audit Face {index}'.encode(name.getEncoding())
+                font['name'].setName(f'Audit-Face-{index}', 6, 3, 1, 0x409)
+                for name in font['name'].names:
+                    if name.nameID == 6: name.string = f'Audit-Face-{index}'.encode(name.getEncoding())
                 font['OS/2'].usWeightClass = 400 + index * 300
             path = Path(directory) / 'two-faces.ttc'; collection.save(path)
             first, _ = font_solver._face_record(path, face_index=0)
@@ -285,6 +309,14 @@ class CollectionFaceTest(unittest.TestCase):
             self.assertEqual(first['pathDigest'], second['pathDigest'])
             self.assertEqual(second['family'], 'Audit Face 1')
             self.assertEqual(second['os2WeightClass'], 700)
+            self.assertEqual(first['postscriptName'], 'Audit-Face-0')
+            for _ in range(2):
+                face, _ = font_solver._ensure_face_truth({}, second)
+                self.assertEqual(face['postscriptName'], 'Audit-Face-1')
             with patch.object(ImageFont, 'truetype', wraps=ImageFont.truetype) as loader:
                 font_solver._render_font_mask(str(path), 20, 'AV 42', 0, face_index=1)
                 self.assertEqual(loader.call_args.kwargs['index'], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
