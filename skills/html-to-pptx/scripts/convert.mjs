@@ -30,12 +30,13 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { parse } from "node-html-parser";
 import { writeManifestFromHtml, fetchRemoteAssetSecure } from "./html-to-manifest.mjs";
-import { writeMeasurements } from "./measure-html.mjs";
+import { inspectHtmlFile } from "./measure-html.mjs";
 import { editableLevel } from "./render-pptx.mjs";
 import { parseDesignFile } from "./parse-design-md.mjs";
 import { validatePresentationPackage } from "./validate-presentation-package.mjs";
 import {
   auditHtmlFile,
+  launchHtmlBrowser,
   withSettledHtmlPage,
   withTemporarilyVisibleSlide
 } from "./lib/html-layout-audit.mjs";
@@ -804,7 +805,8 @@ export async function applyLocalizedFallbacks(
   manifest,
   measurements,
   outputDir,
-  browserTimeoutMs
+  browserTimeoutMs,
+  browser
 ) {
   const plans = [];
   const seen = new Set();
@@ -845,7 +847,9 @@ export async function applyLocalizedFallbacks(
   if (plans.length === 0) return [];
   const assetsDir = join(outputDir, "assets");
   await mkdir(assetsDir, { recursive: true });
+  const deviceScaleFactor = 3;
   await withSettledHtmlPage(htmlPath, {
+    browser, deviceScaleFactor,
     viewportWidth: measurements.viewport.width,
     viewportHeight: measurements.viewport.height,
     totalTimeoutMs: browserTimeoutMs,
@@ -926,6 +930,7 @@ export async function applyLocalizedFallbacks(
     componentId: `${plan.elementId}-localized-fallback`,
     sourceElementId: plan.elementId,
     path: plan.path,
+    dpi: 96 * deviceScaleFactor,
     sha256: plan.sha256,
     reason: plan.reason,
     fullSlide: false,
@@ -1893,10 +1898,13 @@ export async function runConversion(inputPath, outputPath, options = {}) {
     : undefined;
   const outputDir = await prepareOutput(outputPath, effectiveOptions.overwrite);
   const runId = randomUUID();
+  let browser;
   try {
     const prepared = await prepareBrowserHtml(input, outputDir, effectiveOptions);
     const sourceEvidenceDir = join(outputDir, "evidence", "source-html");
-    const htmlLayout = await auditHtmlFile(prepared.browserHtmlPath, {
+    browser = await launchHtmlBrowser(effectiveOptions.browserTimeoutMs);
+    const { htmlLayout, measurements } = await inspectHtmlFile(prepared.browserHtmlPath, {
+      browser, replica: true,
       viewportWidth: 1280,
       viewportHeight: 720,
       totalTimeoutMs: effectiveOptions.browserTimeoutMs,
@@ -1918,6 +1926,7 @@ export async function runConversion(inputPath, outputPath, options = {}) {
       );
     }
     const mobileLayout = await auditHtmlFile(prepared.browserHtmlPath, {
+      browser,
       viewportWidth: 390,
       viewportHeight: 844,
       totalTimeoutMs: effectiveOptions.browserTimeoutMs,
@@ -1932,17 +1941,7 @@ export async function runConversion(inputPath, outputPath, options = {}) {
     );
 
     const measurementsPath = join(outputDir, "layout-measurements.json");
-    const measurements = await writeMeasurements(
-      prepared.browserHtmlPath,
-      measurementsPath,
-      {
-        replica: true,
-        viewportWidth: 1280,
-        viewportHeight: 720,
-        totalTimeoutMs: effectiveOptions.browserTimeoutMs,
-        packageRoot: SKILL_ROOT
-      }
-    );
+    await writeFile(measurementsPath, JSON.stringify(measurements, null, 2) + "\n");
     if (measurements.elements.length === 0) {
       fail("E_HTML_EMPTY", "browser measurement found no visible convertible elements");
     }
@@ -2005,8 +2004,11 @@ export async function runConversion(inputPath, outputPath, options = {}) {
       manifest,
       measurements,
       outputDir,
-      effectiveOptions.browserTimeoutMs
+      effectiveOptions.browserTimeoutMs,
+      browser
     );
+    await browser.close();
+    browser = null;
     // Native chart injection, descendant suppression, and localized fallbacks
     // mutate the final paint list. Reconcile explicit groups from the source
     // DOM now so generated layers and the injected native chart are grouped
@@ -2411,6 +2413,8 @@ export async function runConversion(inputPath, outputPath, options = {}) {
       qualityProfile: qualityProfile.name
     });
     throw error;
+  } finally {
+    await browser?.close().catch(() => {});
   }
 }
 

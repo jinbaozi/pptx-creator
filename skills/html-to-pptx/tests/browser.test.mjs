@@ -386,7 +386,10 @@ describe("real Chromium source validation", () => {
         componentId: "effect-005-localized-fallback",
         path: "assets/fallback-001.png"
       });
-      await access(join(outputDir, fallbacks[0].path));
+      const image = await readFile(join(outputDir, fallbacks[0].path));
+      expect(fallbacks[0].dpi).toBe(288);
+      expect([image.readUInt32BE(16), image.readUInt32BE(20)]).toEqual([720, 360]);
+      expect(fallbacks[0].box).toMatchObject({ w: 2.5, h: 1.25 });
       expect(manifest.slides[4].elements).toEqual([expect.objectContaining({
         id: "effect-005-localized-fallback",
         type: "cropped-asset"
