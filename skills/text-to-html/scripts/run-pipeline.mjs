@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { chromium } from "playwright";
 import { draftWritingReport } from "./parsers/text/plan.mjs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -72,14 +73,18 @@ export async function runPipeline(planPath, outputDir, options = {}, runtime = {
     };
   }
   const attempts = [];
-  let finalQa;
+  let browser, finalQa;
   let finalization;
   try {
     await beginQaFinalization(resolvedOutput, finalizationOptions);
+    if (!runtime.runBrowserQa) {
+      try { browser = await chromium.launch({ headless: true, timeout: timeoutMs }); }
+      catch (error) { throw new SkillError("E_BROWSER_UNAVAILABLE", error.message, { cause: error }); }
+    }
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
       const repairLevel = attempt - 1;
-      await build(validated.plan, validated.planPath, resolvedOutput, { repairLevel, measureComposition: !runtime.runBrowserQa });
-      const qa = await runQa(resolvedOutput, { timeoutMs });
+      await build(validated.plan, validated.planPath, resolvedOutput, { repairLevel, browser, timeoutMs, measureComposition: !runtime.runBrowserQa });
+      const qa = await runQa(resolvedOutput, { timeoutMs, browser });
       const report = await writeQaAttempt(resolvedOutput, attempt, { ...qa, attempt, repairLevel }, finalizationOptions);
       attempts.push({
         attempt,
@@ -114,6 +119,8 @@ export async function runPipeline(planPath, outputDir, options = {}, runtime = {
       }
     }, finalizationOptions);
     throw error;
+  } finally {
+    await browser?.close();
   }
   if (finalization.status !== "passed") {
     throw new SkillError("E_QA_FAILED", `${finalization.qaReport.findings.length} blocking browser finding(s) remain after ${attempts.length} attempt(s)`, {

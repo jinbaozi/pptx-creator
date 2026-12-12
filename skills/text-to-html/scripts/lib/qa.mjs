@@ -89,9 +89,44 @@ async function visualFingerprint(page, screenshot) {
   }, `data:image/png;base64,${screenshot.toString("base64")}`);
 }
 
-export async function inspectActiveSlide(page) {
-  return page.evaluate(() => {
-    const slide = document.querySelector(".pptx-slide.is-active");
+export function inspectActiveSlide(page) {
+  return page.evaluate(inspectLayout);
+}
+
+// Playwright serializes this function into the page. Candidate passes inspect all
+// visible canvases together, final QA still inspects each active slide and reader.
+export function inspectLayout(indices) {
+  if (!indices) return inspect(document.querySelector(".pptx-slide.is-active"));
+  const slides = document.querySelectorAll(".pptx-slide");
+  return indices.map(i => inspect(slides[i]));
+
+  function spatialMetrics(slide, textGeometry) {
+    const root=slide.getBoundingClientRect();
+    const blocks=[...slide.querySelectorAll('[data-qa-box]')].filter(el=>!el.querySelector('[data-qa-box]'));
+    const boxes=blocks.map(el=>el.getBoundingClientRect()).filter(b=>b.width>0&&b.height>0);
+    const area=boxes.reduce((sum,b)=>sum+b.width*b.height,0);
+    const center=area?boxes.reduce((sum,b)=>sum+(b.left-root.left+b.width/2)*b.width*b.height,0)/area/root.width:0.5;
+    const cards=[...slide.querySelectorAll('.card')];
+    const cardWaste=cards.map(el=>{
+      const range=document.createRange();range.selectNodeContents(el);
+      return Math.max(0,1-range.getBoundingClientRect().height/Math.max(1,el.getBoundingClientRect().height));
+    });
+    const nearEdges=[];
+    for(let a=0;a<boxes.length;a++) for(let b=a+1;b<boxes.length;b++) {
+      const left=boxes[a],right=boxes[b];
+      // Diagnose only nearly aligned edges; asymmetric layouts need not align.
+      for(const delta of [Math.abs(left.left-right.left),Math.abs(left.top-right.top)])if(delta>1.5&&delta<12)nearEdges.push(delta);
+    }
+    const quadrantCoverage=[0,0,0,0];
+    for(const b of boxes)for(let q=0;q<4;q++){
+      const x=root.left+(q%2)*root.width/2,y=root.top+Math.floor(q/2)*root.height/2;
+      quadrantCoverage[q]+=Math.max(0,Math.min(b.right,x+root.width/2)-Math.max(b.left,x))*Math.max(0,Math.min(b.bottom,y+root.height/2)-Math.max(b.top,y))/(root.width*root.height/4);
+    }
+    const imageArea=[...slide.querySelectorAll('img')].reduce((sum,el)=>{const b=el.getBoundingClientRect();return sum+b.width*b.height},0);
+    return {textGeometry,alignmentDeviationPx:nearEdges.length?nearEdges.reduce((a,b)=>a+b,0)/nearEdges.length:0,quadrantBoxOccupancy:quadrantCoverage,imageAreaShare:imageArea/(root.width*root.height),occupiedBoxArea:area/(root.width*root.height),horizontalCenter:center,meanCardWhitespace:cardWaste.reduce((a,b)=>a+b,0)/Math.max(1,cardWaste.length)};
+  }
+
+  function inspect(slide) {
     if (!slide) return { slideId: null, findings: [{ code: "E_SLIDE_HIDDEN", message: "No active slide" }], components: [] };
     const slideId = slide.dataset.slideId;
     const order = Number(slide.dataset.slideOrder);
@@ -113,6 +148,7 @@ export async function inspectActiveSlide(page) {
     };
     const ids = new Set();
     const components = [];
+    const textGeometry = [];
     const kindMap = { line: "connector", text: "text", shape: "shape", image: "image", svg: "svg", table: "table", chart: "chart" };
     const typeFloors = { display: 38, title: 38, section: 24, body: 22, label: 15, source: 12 };
     const validRegions = new Set(["header", "content", "footer", "decoration"]);
@@ -145,6 +181,11 @@ export async function inspectActiveSlide(page) {
       if (!visible(element)) continue;
       const rect = element.getBoundingClientRect();
       const box = normalizeRect(rect);
+      if (indices && kind === "text") {
+        const css = getComputedStyle(element);
+        const height = parseFloat(css.lineHeight) || parseFloat(css.fontSize) * 1.2;
+        textGeometry.push({ id, ...box, lines: Math.max(1, Math.round(box.h / height)) });
+      }
       const sourceRefs = (element.dataset.sourceIds ?? "").split(/\s+/).filter(Boolean);
       components.push({
         id,
@@ -479,6 +520,7 @@ export async function inspectActiveSlide(page) {
     }
 
     return {
+      ...(indices && { spatial: spatialMetrics(slide, textGeometry) }),
       slideId,
       order,
       title: slide.querySelector(".slide-title")?.textContent?.trim() ?? "",
@@ -501,7 +543,7 @@ export async function inspectActiveSlide(page) {
         titleLineCount
       }
     };
-  });
+  }
 }
 
 async function checkNoHorizontalScroll(page) {
@@ -567,15 +609,15 @@ export async function runBrowserQa(outputDir, options = {}) {
   const previewDir = join(resolvedOutput, "preview");
   await rm(previewDir, { recursive: true, force: true });
   await mkdir(previewDir, { recursive: true });
-  let browser;
+  let browser, page;
   let operationError;
   try {
     try {
-      browser = await launchBrowser({ headless: true, timeout: timeoutMs });
+      browser = options.browser ?? await launchBrowser({ headless: true, timeout: timeoutMs });
     } catch (error) {
       throw new SkillError("E_BROWSER_UNAVAILABLE", `Cannot launch Chromium: ${error.message}`, { cause: error });
     }
-    const page = await browser.newPage({
+    page = await browser.newPage({
       viewport: { width: 1280, height: 720 },
       deviceScaleFactor: 1,
       locale: "zh-CN",
@@ -676,7 +718,8 @@ export async function runBrowserQa(outputDir, options = {}) {
   } finally {
     if (browser) {
       try {
-        await browser.close();
+        if (options.browser) await page?.close();
+        else await browser.close();
       } catch (closeError) {
         if (!operationError) throw closeError;
       }

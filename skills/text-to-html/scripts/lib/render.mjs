@@ -563,7 +563,7 @@ export async function buildDeck(plan, planPath, outputDir, options = {}) {
   await writeFile(join(resolvedOutput, "assets", "design-tokens.css"), compileTokenCss(tokens), "utf8");
   let choices = {};
   const composition = options.measureComposition
-    ? await selectMeasuredComposition({plan:renderPlan, outputDir:resolvedOutput, documentFor: selected => htmlDocument(renderPlan, options.repairLevel ?? 0, assetById, tokens, selected)})
+    ? await selectMeasuredComposition({browser:options.browser, timeoutMs:options.timeoutMs, plan:renderPlan, outputDir:resolvedOutput, documentFor: selected => htmlDocument(renderPlan, options.repairLevel ?? 0, assetById, tokens, selected)})
     : {choices, report:{version:"1.0.0",kind:"measured-composition",status:"not-run",aestheticAssessment:"not-performed",slides:[]}};
   choices = composition.choices;
   await writeJson(join(resolvedOutput, "composition-report.json"), composition.report);

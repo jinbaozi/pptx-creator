@@ -18,6 +18,16 @@ test("minimal example passes every slide at standard, desktop, and mobile viewpo
   assert.equal(report.status, "passed");
   assert.equal(report.findings.length, 0);
   assert.deepEqual(report.viewports.map((viewport) => viewport.name), ["standard", "desktop", "mobile"]);
+  const composition = JSON.parse(await readFile(join(output, "composition-report.json"), "utf8"));
+  assert.equal(composition.status, "measured");
+  for (const record of composition.slides) {
+    const measured = record.candidates.find(c => c.candidateId === record.selected);
+    const final = report.measurements.find(s => s.slideId === record.slideId);
+    assert.ok(measured.spatial.textGeometry.length);
+    for (const { id, x, y, w, h } of measured.spatial.textGeometry) {
+      assert.deepEqual(final.components.find(c => c.id === id).box, { x, y, w, h, unit: "px" });
+    }
+  }
   assert.equal(report.navigation.passed, true);
   assert.equal(report.print.passed, true);
   assert.deepEqual(report.contactSheets, [{ path: "preview/contact-sheet.html" }]);
