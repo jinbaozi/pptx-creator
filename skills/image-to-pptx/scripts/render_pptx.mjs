@@ -101,12 +101,27 @@ function fullSlideRaster(box, size) {
     || areaShare >= 0.80;
 }
 
+function measuredSingleLine(object) {
+  const layout = object.fontSolver?.layout;
+  return !object.layout && layout?.renderedLineCount === 1 && layout.lineBreaks?.length === 1
+    && !object.paragraphs?.length && !object.paragraph?.length && !object.runs?.length;
+}
+
 function objectBox(object, type = object.type) {
   const candidates = type === "text"
     ? [object.renderBox, object.pixelBox, object.box]
     : [object.pixelBox, object.renderBox, object.box];
   const box = candidates.find((item) => item && typeof item === "object");
   if (!box) throw Object.assign(new Error(`${object.id ?? "object"} has no geometry`), { code: "E_CONTRACT" });
+  // OCR anchors the first ink pixel. DrawingML anchors the pen before the
+  // glyph's left bearing. Grow only toward the page edge, keeping the far edge.
+  const bearing = object.metadata?.inkOriginOffsetPx;
+  if (type === "text" && box === object.renderBox && (!box.unit || box.unit === "px")
+      && Number.isFinite(bearing) && bearing > 0 && box.x > 0 && box.w > 0
+      && normalizeAlign(object.style?.align ?? object.align) === "left" && measuredSingleLine(object)) {
+    const shift = Math.min(bearing, box.x);
+    return { ...box, x: box.x - shift, w: Number(box.w) + shift };
+  }
   return box;
 }
 
@@ -211,6 +226,31 @@ function runOptions(run, object, paragraph = {}) {
 
 function runText(run) {
   return typeof run === "string" || typeof run === "number" ? String(run) : String(run?.text ?? "");
+}
+
+// A run boundary with one twip of spacing prevents the target shaper from
+// contracting a pair measured without kerning. Keep the text in one text box.
+function measuredRuns(object) {
+  const text = object.fontSolver.layout.lineBreaks[0];
+  const { unKernedPairs, wordSpacingPt } = object.metadata ?? {};
+  const words = Number.isFinite(wordSpacingPt) && wordSpacingPt > 0;
+  if (!words && !(Array.isArray(unKernedPairs) && unKernedPairs.length)) return null;
+  if (text !== object.text || /[^ -~]/.test(text)) return null;
+  const pairs = words ? null : new Set(unKernedPairs);
+  const style = runOptions({}, object, object.style);
+  const runs = [];
+  const add = (value, charSpacing) => {
+    if (value) runs.push({ text: value, options: { ...style, charSpacing } });
+  };
+  let start = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (words ? text[i] !== " " : !pairs.has(i)) continue;
+    add(text.slice(start, i), 0);
+    add(text[i], words ? wordSpacingPt : 0.05);
+    start = i + 1;
+  }
+  add(text.slice(start), 0);
+  return runs;
 }
 
 function richTextPayload(object) {
@@ -568,7 +608,13 @@ function addObject(slide, object, size, packageRoot, context = {}) {
       ...textStyle(object, object.style ?? {}),
       breakLine: false
     }, object);
-    slide.addText(richTextPayload(object), options);
+    // Font metrics vary between Office engines. Do not let a measured OCR
+    // line reflow when a target engine rounds the final glyph over the edge.
+    const measured = measuredSingleLine(object);
+    if (measured) options.wrap = false;
+    const runs = measured ? measuredRuns(object) : null;
+    if (runs) delete options.charSpacing; // PptxGenJS otherwise replaces a run’s zero tracking.
+    slide.addText(runs ?? richTextPayload(object), options);
     return "text";
   }
   if (object.type === "image") {
