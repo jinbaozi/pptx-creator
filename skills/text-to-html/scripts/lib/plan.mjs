@@ -326,7 +326,7 @@ export function buildDesignLock(plan) {
       previewSha256: fingerprints.previewSha256,
       noticeSha256: fingerprints.noticeSha256
     }),
-    tokenSha256: stableHash({ tokenSha256: fingerprints.tokenSha256 ?? fingerprints.designSha256, tokens }),
+    tokenSha256: stableHash({ tokenSha256: fingerprints.tokenSha256 ?? fingerprints.designSha256, tokens, ...(rendererFor(plan) === irRenderer ? { writingPolicy: policy } : {}) }),
     archetypeRegistrySha256: LAYOUT_ARCHETYPE_REGISTRY_SHA256,
     assetLockSha256: stableHash(assetLockPayload(plan.assets ?? [])),
     rendererVersion: rendererFor(plan)

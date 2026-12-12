@@ -1,8 +1,8 @@
 import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { localizeAssets } from "./assets.mjs";
-import { claimAttrs, claimText, componentAttrs, STATUS_LABELS } from "./component-metadata.mjs";
-import { renderDeckShell, renderSpeakerNotes } from "./deck-shell.mjs";
+import { STATUS_LABELS } from "./component-metadata.mjs";
+import { renderSpeakerNotes } from "./deck-shell.mjs";
 import { analyzeNarrative } from "./narrative.mjs";
 import { analyzePagination } from "./pagination.mjs";
 import { canonicalPlanInputSha256, compilePlanForRender, planTheme, validatePlan } from "./plan.mjs";
@@ -17,12 +17,11 @@ import { buildRuntimeProvenance } from "./runtime-provenance.mjs";
 import { buildVisualScorecard } from "./scorecard.mjs";
 import { selectMeasuredComposition } from "./composition.mjs";
 import { buildLayoutVariantPlan } from "./layout-variants.mjs";
-import { renderChartPreview } from "./chart-preview.mjs";
-import { renderSlotBody } from "./slot-renderers.mjs";
+import { planToIR } from "../parsers/text/slide-ir.mjs";
+import { htmlDocument } from "../renderers/html/document.mjs";
 import { compileTokenCss } from "./token-compiler.mjs";
 import {
   assertSafeOutputDir,
-  escapeHtml,
   sha256File,
   skillRoot,
   writeJson
@@ -30,279 +29,6 @@ import {
 import { materializeThemeTokens, themeFingerprints } from "./themes.mjs";
 
 const TEXT_TO_HTML_EXTENSION = "pptx-creator.text-to-html/v2";
-
-const DEFAULT_PROCESS_GAP = 42;
-const DEFAULT_CANVAS_X = 72;
-
-function finiteNumber(value, fallback) {
-  return Number.isFinite(Number(value)) ? Number(value) : fallback;
-}
-
-function svgNumber(value) {
-  return Number(value.toFixed(3)).toString();
-}
-
-function processConnectorGeometry(stepCount, layout) {
-  const count = Math.max(2, Math.floor(finiteNumber(stepCount, 2)));
-  const width = Math.max(1, finiteNumber(layout?.width, 1));
-  const height = Math.max(1, finiteNumber(layout?.height, 1));
-  const gap = DEFAULT_PROCESS_GAP;
-  const cardWidth = (width - gap * (count - 1)) / count;
-  const centerY = height / 2;
-  return Array.from({ length: count - 1 }, (_, index) => {
-    const startX = (index + 1) * cardWidth + index * gap;
-    const endX = startX + gap;
-    const bendX = startX + (endX - startX) / 2;
-    return {
-      viewBox: `0 0 ${svgNumber(width)} ${svgNumber(height)}`,
-      d: `M ${svgNumber(startX)} ${svgNumber(centerY)} L ${svgNumber(bendX)} ${svgNumber(centerY)} L ${svgNumber(bendX)} ${svgNumber(centerY)} L ${svgNumber(endX)} ${svgNumber(centerY)}`
-    };
-  });
-}
-
-function processLayout(plan, tokens) {
-  const canvasWidth = finiteNumber(plan.deck.size.width, 1280);
-  const canvasHeight = finiteNumber(plan.deck.size.height, 720);
-  const canvasX = finiteNumber(tokens?.space?.canvasX, DEFAULT_CANVAS_X);
-  return {
-    tokens,
-    width: Math.max(1, canvasWidth - canvasX * 2),
-    height: Math.max(1, canvasHeight)
-  };
-}
-
-function sourceFooter(plan, slide) {
-  const byId = new Map(plan.sources.map((source) => [source.id, source]));
-  return slide.sourceRefs
-    .map((id) => byId.get(id))
-    .filter(Boolean)
-    .map((source) => escapeHtml(source.label))
-    .join(" · ");
-}
-
-function slideHeader(slide, variant = {}) {
-  return `
-    <header>
-      ${variant.showEyebrow === false ? "" : `<div class="eyebrow">${escapeHtml(slide.type)}</div>`}
-      <h1 class="slide-title" ${componentAttrs(`${slide.id}-title`, "text", 'data-max-lines="2"', { typeTier: "title", qaRegion: "header" })}>${escapeHtml(slide.title)}</h1>
-      <p class="slide-kicker" ${componentAttrs(`${slide.id}-message`, "text", "", { typeTier: "body", qaRegion: "header" })}>${escapeHtml(slide.coreMessage)}</p>
-    </header>`;
-}
-
-function coverBody(plan, slide) {
-  const subtitle = slide.content.subtitle ?? plan.positioning.statement;
-  return `
-    <div class="eyebrow">${escapeHtml(plan.positioning.goal)}</div>
-    <h1 class="slide-title" ${componentAttrs(`${slide.id}-title`, "text", 'data-max-lines="2"', { typeTier: "display" })}>${escapeHtml(slide.title)}</h1>
-    <p class="slide-kicker" ${componentAttrs(`${slide.id}-subtitle`, "text")}>${escapeHtml(subtitle)}</p>
-    <div class="cover-meta" data-qa-box ${componentAttrs(`${slide.id}-meta`, "shape")}>
-      <span class="meta-pill" ${componentAttrs(`${slide.id}-audience`, "text", "", { typeTier: "label" })}>${escapeHtml(plan.positioning.audience)}</span>
-      <span class="meta-pill" ${componentAttrs(`${slide.id}-duration`, "text", "", { typeTier: "label" })}>${escapeHtml(`${plan.positioning.durationMinutes} 分钟`)}</span>
-      <span class="meta-pill" ${componentAttrs(`${slide.id}-mode`, "text", "", { typeTier: "label" })}>${escapeHtml(plan.positioning.deliveryMode)}</span>
-    </div>`;
-}
-
-function statementBody(slide) {
-  const claim = slide.content.statement;
-  return `
-    <article class="card statement-panel" data-qa-box ${componentAttrs(`${slide.id}-statement-card`, "shape")}>
-      <p class="statement-text fact-line" ${componentAttrs(`${slide.id}-statement`, "text", claimAttrs(claim), { typeTier: "title" })}>${claimText(claim)}</p>
-    </article>`;
-}
-
-function bulletsBody(slide) {
-  return `<ol class="bullet-list">${slide.content.points.map((claim, index) => `
-    <li class="bullet-item" data-qa-box ${componentAttrs(`${slide.id}-point-card-${index + 1}`, "shape")}>
-      <span class="bullet-number" ${componentAttrs(`${slide.id}-point-number-${index + 1}`, "text", "", { typeTier: "label" })}>${index + 1}</span>
-      <p class="fact-line" ${componentAttrs(`${slide.id}-point-${index + 1}`, "text", claimAttrs(claim))}>${claimText(claim)}</p>
-    </li>`).join("")}</ol>`;
-}
-
-function comparisonGroup(slide, side, group, highlight) {
-  return `
-    <article class="card comparison-card${highlight ? " is-highlight" : ""}" data-qa-box ${componentAttrs(`${slide.id}-${side}-card`, "shape")}>
-      <h2 ${componentAttrs(`${slide.id}-${side}-label`, "text", "", { typeTier: "section" })}>${escapeHtml(group.label)}</h2>
-      <ul class="compact-list">${group.points.map((claim, index) => `
-        <li class="fact-line" ${componentAttrs(`${slide.id}-${side}-point-${index + 1}`, "text", claimAttrs(claim))}>${claimText(claim)}</li>`).join("")}
-      </ul>
-    </article>`;
-}
-
-function comparisonBody(slide) {
-  return `<div class="cards-grid cols-2">
-    ${comparisonGroup(slide, "left", slide.content.left, false)}
-    ${comparisonGroup(slide, "right", slide.content.right, true)}
-  </div>`;
-}
-
-function metricsBody(slide) {
-  const count = slide.content.metrics.length;
-  return `<div class="cards-grid ${count === 2 ? "cols-2" : "cols-3"} metrics-grid">${slide.content.metrics.map((metric, index) => `
-    <article class="card metric-card" data-qa-box ${componentAttrs(`${slide.id}-metric-card-${index + 1}`, "shape")}>
-      <div>
-        <div class="metric-value" data-layout-role="metric" ${componentAttrs(`${slide.id}-metric-value-${index + 1}`, "text", claimAttrs(metric.claim), { typeTier: "display" })}>${claimText(metric.claim, metric.value)}</div>
-        <div class="metric-label" ${componentAttrs(`${slide.id}-metric-label-${index + 1}`, "text", "", { typeTier: "section" })}>${escapeHtml(metric.label)}</div>
-      </div>
-      ${metric.detail ? `<p class="metric-detail" ${componentAttrs(`${slide.id}-metric-detail-${index + 1}`, "text")}>${escapeHtml(metric.detail)}</p>` : ""}
-    </article>`).join("")}</div>`;
-}
-
-function processBody(slide, layout) {
-  const cards = slide.content.steps.map((step, index) => `
-    <article class="card process-card" data-qa-box ${componentAttrs(`${slide.id}-step-${index + 1}`, "shape")}>
-      <span class="process-index" ${componentAttrs(`${slide.id}-step-index-${index + 1}`, "text", "", { typeTier: "label" })}>${index + 1}</span>
-      <h2 ${componentAttrs(`${slide.id}-step-label-${index + 1}`, "text", "", { typeTier: "section" })}>${escapeHtml(step.label)}</h2>
-      <p class="fact-line" ${componentAttrs(`${slide.id}-step-copy-${index + 1}`, "text", claimAttrs(step.claim))}>${claimText(step.claim)}</p>
-    </article>`).join("");
-  const connectorGeometry = processConnectorGeometry(slide.content.steps.length, layout);
-  const connectors = slide.content.steps.slice(0, -1).map((_, index) => {
-    const geometry = connectorGeometry[index];
-    return `
-      <path data-connector data-source-id="${slide.id}-step-${index + 1}" data-target-id="${slide.id}-step-${index + 2}"
-        data-source-anchor="right" data-target-anchor="left" data-connector-route="orthogonal"
-        ${componentAttrs(`${slide.id}-connector-${index + 1}`, "line")}
-        d="${geometry.d}" fill="none" stroke="var(--color-primary)" stroke-width="4" vector-effect="non-scaling-stroke" marker-end="url(#arrow-${slide.id})"></path>`;
-  }).join("");
-  const viewBox = connectorGeometry[0]?.viewBox ?? `0 0 ${svgNumber(layout.width)} ${svgNumber(layout.height)}`;
-  return `<div class="process-wrap">
-    <div class="process-grid" style="--step-count:${slide.content.steps.length}">${cards}</div>
-    <svg class="connector-layer" viewBox="${viewBox}" preserveAspectRatio="none" aria-hidden="true">
-      <defs><marker id="arrow-${slide.id}" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--color-primary)"></path></marker></defs>
-      ${connectors}
-    </svg>
-  </div>`;
-}
-
-function timelineBody(slide) {
-  return `<div class="timeline" style="--milestone-count:${slide.content.milestones.length}">${slide.content.milestones.map((milestone, index) => `
-    <article class="milestone" data-qa-box ${componentAttrs(`${slide.id}-milestone-${index + 1}`, "shape")}>
-      <span class="milestone-dot" ${componentAttrs(`${slide.id}-milestone-dot-${index + 1}`, "shape")}></span>
-      <div class="milestone-label" ${componentAttrs(`${slide.id}-milestone-when-${index + 1}`, "text", "", { typeTier: "label" })}>${escapeHtml(milestone.when)}</div>
-      <h3 ${componentAttrs(`${slide.id}-milestone-label-${index + 1}`, "text", "", { typeTier: "section" })}>${escapeHtml(milestone.label)}</h3>
-      <p class="fact-line" ${componentAttrs(`${slide.id}-milestone-copy-${index + 1}`, "text", claimAttrs(milestone.claim))}>${claimText(milestone.claim)}</p>
-    </article>`).join("")}</div>`;
-}
-
-function quoteBody(slide) {
-  return `<blockquote class="card quote-card" data-qa-box ${componentAttrs(`${slide.id}-quote-card`, "shape")}>
-    <span class="quote-mark" aria-hidden="true">“</span>
-    <p class="quote-text fact-line" ${componentAttrs(`${slide.id}-quote`, "text", claimAttrs(slide.content.quote), { typeTier: "title" })}>${claimText(slide.content.quote)}</p>
-    <footer class="quote-attribution" ${componentAttrs(`${slide.id}-attribution`, "text", "", { typeTier: "label" })}>— ${escapeHtml(slide.content.attribution)}</footer>
-  </blockquote>`;
-}
-
-function imageBody(slide, assetById) {
-  const asset = assetById.get(slide.content.assetId);
-  const objectPosition = asset.focalPoint
-    ? `${Math.round(asset.focalPoint.x * 100)}% ${Math.round(asset.focalPoint.y * 100)}%`
-    : "50% 50%";
-  return `<div class="image-layout">
-    <figure class="card image-frame" data-qa-box ${componentAttrs(`${slide.id}-image-frame`, "shape")}>
-      <img src="${escapeHtml(asset.outputPath)}" alt="${escapeHtml(asset.alt)}" data-object-fit="${escapeHtml(asset.objectFit ?? "contain")}" data-object-position="${escapeHtml(objectPosition)}" style="object-fit:${escapeHtml(asset.objectFit ?? "contain")};object-position:${escapeHtml(objectPosition)}" ${componentAttrs(`${slide.id}-image`, "image")}>
-    </figure>
-    <article class="card caption-card" data-qa-box ${componentAttrs(`${slide.id}-caption-card`, "shape")}>
-      <h2 ${componentAttrs(`${slide.id}-caption-title`, "text", "", { typeTier: "section" })}>观察要点</h2>
-      <p class="fact-line" ${componentAttrs(`${slide.id}-caption`, "text", claimAttrs(slide.content.caption))}>${claimText(slide.content.caption)}</p>
-    </article>
-  </div>`;
-}
-
-function structuredCaption(slide) {
-  return `<article class="card caption-card structured-caption" data-qa-box ${componentAttrs(`${slide.id}-caption-card`, "shape")}>
-      <h2 ${componentAttrs(`${slide.id}-caption-title`, "text", "", { typeTier: "section" })}>观察要点</h2>
-      <p class="fact-line" ${componentAttrs(`${slide.id}-caption`, "text", claimAttrs(slide.content.caption))}>${claimText(slide.content.caption)}</p>
-    </article>`;
-}
-
-function tableBody(slide) {
-  const table = slide.content.table;
-  const headers = table.columns.map((column) => `<th scope="col">${escapeHtml(column)}</th>`).join("");
-  const rows = table.rows.map((row, rowIndex) => `<tr>
-      <th scope="row">${escapeHtml(row.label)}</th>
-      ${row.values.map((claim, cellIndex) => `<td class="fact-line" ${componentAttrs(`${slide.id}-table-${rowIndex + 1}-${cellIndex + 1}`, "text", claimAttrs(claim))}>${claimText(claim)}</td>`).join("")}
-    </tr>`).join("");
-  const sourceIds = [...new Set(table.rows.flatMap((row) => row.values.flatMap((claim) => claim.sourceRefs ?? [])))].join(" ");
-  return `<div class="structured-visual-layout table-visual-layout">
-    <table class="card data-table" data-qa-box ${componentAttrs(`${slide.id}-table`, "table", `data-source-ids="${escapeHtml(sourceIds)}"`)}>
-      <thead><tr><th scope="col">指标</th>${headers}</tr></thead>
-      <tbody>${rows}</tbody>
-    </table>
-    ${structuredCaption(slide)}
-  </div>`;
-}
-
-function chartBody(slide, tokens) {
-  const chart = slide.content.chart;
-  const { spec, html } = renderChartPreview(chart, tokens, `${slide.id}-chart`);
-  const sourceIds = [...new Set(chart.data.flatMap((point) => point.claim.sourceRefs ?? []))].join(" ");
-  const label = `${chart.kind}：${chart.data.map((point) => point.label).join("，")}`;
-  return `<div class="structured-visual-layout chart-visual-layout">
-    <div class="native-chart has-chart-preview" data-qa-box ${componentAttrs(`${slide.id}-chart`, "chart", `data-pptx-chart="${escapeHtml(JSON.stringify(spec))}" data-chart-label="${escapeHtml(label)}" data-source-ids="${escapeHtml(sourceIds)}" aria-label="${escapeHtml(label)}"`)}>${html}</div>
-    ${structuredCaption(slide)}
-  </div>`;
-}
-
-function visualBody(slide, assetById, tokens) {
-  if (slide.layoutArchetype === "table-chart-diagram") {
-    if (slide.content.table) return tableBody(slide);
-    if (slide.content.chart) return chartBody(slide, tokens);
-  }
-  return imageBody(slide, assetById);
-}
-
-function closingBody(slide) {
-  return `<div class="closing-action fact-line" ${componentAttrs(`${slide.id}-action`, "text", claimAttrs(slide.content.action), { typeTier: "display" })}>${claimText(slide.content.action)}</div>
-    ${slide.content.summary?.length ? `<ul class="compact-list" style="margin-top:30px">${slide.content.summary.map((claim, index) => `
-      <li class="fact-line" ${componentAttrs(`${slide.id}-summary-${index + 1}`, "text", claimAttrs(claim))}>${claimText(claim)}</li>`).join("")}</ul>` : ""}`;
-}
-
-function renderBody(plan, slide, assetById, layout) {
-  return renderSlotBody(slide, {
-    cover: () => coverBody(plan, slide),
-    statement: () => statementBody(slide),
-    bullets: () => bulletsBody(slide),
-    comparison: () => comparisonBody(slide),
-    metrics: () => metricsBody(slide),
-    process: () => processBody(slide, layout),
-    timeline: () => timelineBody(slide),
-    quote: () => quoteBody(slide),
-    image: () => visualBody(slide, assetById, layout.tokens),
-    closing: () => closingBody(slide)
-  });
-}
-
-function renderSlide(plan, slide, assetById, layout, variant = {}) {
-  const density = plan.design?.policy?.renderControls?.informationDensity ?? "balanced";
-  const className = `${slide.type}-slide variant-${variant.id ?? slide.type} density-${density}`;
-  const footer = sourceFooter(plan, slide);
-  const header = slide.type === "cover" ? "" : slideHeader(slide, variant);
-  const decorations = [
-    ...(slide.type === "cover" || slide.type === "closing" || variant.ambientDecoration
-      ? [`<div class="slide-decoration slide-decor-orb" ${componentAttrs(`${slide.id}-decor-orb`, "shape", 'data-layout-role="decoration" aria-hidden="true"', { qaRegion: "decoration" })}></div>`]
-      : []),
-    ...(slide.type === "cover"
-      ? [`<div class="slide-decoration slide-decor-rule" ${componentAttrs(`${slide.id}-decor-rule`, "shape", 'data-layout-role="decoration" aria-hidden="true"', { qaRegion: "decoration" })}></div>`]
-      : []),
-    ...(slide.type === "closing"
-      ? [`<div class="slide-decoration slide-decor-band" ${componentAttrs(`${slide.id}-decor-band`, "shape", 'data-layout-role="decoration" aria-hidden="true"', { qaRegion: "decoration" })}></div>`]
-      : [])
-  ].join("\n    ");
-  return `
-  <section class="pptx-slide ${className}" id="${escapeHtml(slide.id)}" data-slide-id="${escapeHtml(slide.id)}" data-composition-alignment="${slide.composition?.alignment ?? "start"}" data-main-region="${slide.composition?.mainRegion ?? "balanced"}" data-composition-spacing="${variant.spacing ?? "normal"}" data-slide-order="${slide.order}" data-slide-type="${escapeHtml(slide.type)}" data-layout-archetype="${escapeHtml(slide.layoutArchetype ?? slide.type)}" data-layout-variant="${escapeHtml(variant.id ?? slide.type)}" data-layout-family="${escapeHtml(variant.family ?? slide.type)}" data-layout-silhouette="${escapeHtml(variant.silhouette ?? variant.id ?? slide.type)}" aria-hidden="${slide.order === 1 ? "false" : "true"}">
-    ${decorations}
-    <div class="slide-shell">
-      ${header}
-      <main class="${slide.type === "cover" ? "" : "slide-body"}" data-qa-content-root>
-        ${renderBody(plan, slide, assetById, layout)}
-      </main>
-      <footer class="slide-footer" data-qa-footer>
-        <span class="source-list" ${componentAttrs(`${slide.id}-sources`, "text", 'data-layout-role="source"', { typeTier: "source", qaRegion: "footer" })}>${footer ? `来源：${footer}` : ""}</span>
-        <span class="folio" ${componentAttrs(`${slide.id}-folio`, "text", 'data-layout-role="slide-number"', { typeTier: "source", qaRegion: "footer" })}>${slide.order} / ${plan.slides.length}</span>
-      </footer>
-      <aside class="speaker-notes" aria-hidden="true">${escapeHtml(slide.notes)}</aside>
-    </div>
-  </section>`;
-}
 
 function contentBudgetReport(pagination) {
   const entries = pagination.pages.map((page) => ({
@@ -391,6 +117,7 @@ async function extensionRecord(outputDir, plan, review) {
     designProfile: "design-profile.json",
     visualScorecard: "visual-scorecard.json",
     composition: "composition-report.json",
+    slideIR: "slide-ir.json",
     notice: "NOTICE"
   };
   const reports = {};
@@ -407,14 +134,6 @@ async function extensionRecord(outputDir, plan, review) {
     },
     reports
   };
-}
-
-function htmlDocument(plan, repairLevel, assetById, tokens, choices = {}) {
-  const layout = processLayout(plan, tokens);
-  const policy = plan.design?.policy ?? {};
-  const variants = buildLayoutVariantPlan(plan.slides, policy, choices);
-  const slides = plan.slides.map((slide) => renderSlide(plan, slide, assetById, layout, variants.get(slide.id))).join("\n");
-  return renderDeckShell(plan, repairLevel, slides, policy);
 }
 
 function sourceIndex(plan) {
@@ -543,7 +262,10 @@ export async function buildDeck(plan, planPath, outputDir, options = {}) {
     fetchAsset: options.fetchAsset
   });
   const assetRecords = localized.assetRecords;
-  const assetById = new Map(assetRecords.map((asset) => [asset.id, asset]));
+  const doc = planToIR(plan, renderPlan, theme, tokens, assetRecords);
+  const policy = renderPlan.design.policy;
+  const layouts = renderPlan.slides.map(({ type, composition }) => ({ type, composition, goal: renderPlan.positioning.goal }));
+  const documentFor = choices => htmlDocument(doc, layouts, buildLayoutVariantPlan(renderPlan.slides, policy, choices), policy, options.repairLevel ?? 0);
   const narrativeDiagnostics = analyzeNarrative(plan);
   const paginationDiagnostics = analyzePagination(plan);
   const contentBudget = contentBudgetReport(paginationDiagnostics);
@@ -561,14 +283,13 @@ export async function buildDeck(plan, planPath, outputDir, options = {}) {
   await copyFile(join(skillRoot, "assets", "deck.css"), join(resolvedOutput, "assets", "deck.css"));
   await copyFile(join(skillRoot, "assets", "deck.js"), join(resolvedOutput, "assets", "deck.js"));
   await writeFile(join(resolvedOutput, "assets", "design-tokens.css"), compileTokenCss(tokens), "utf8");
-  let choices = {};
   const composition = options.measureComposition
-    ? await selectMeasuredComposition({browser:options.browser, timeoutMs:options.timeoutMs, plan:renderPlan, outputDir:resolvedOutput, documentFor: selected => htmlDocument(renderPlan, options.repairLevel ?? 0, assetById, tokens, selected)})
-    : {choices, report:{version:"1.0.0",kind:"measured-composition",status:"not-run",aestheticAssessment:"not-performed",slides:[]}};
-  choices = composition.choices;
+    ? await selectMeasuredComposition({browser:options.browser, timeoutMs:options.timeoutMs, plan:renderPlan, outputDir:resolvedOutput, documentFor})
+    : {choices: {}, report:{version:"1.0.0",kind:"measured-composition",status:"not-run",aestheticAssessment:"not-performed",slides:[]}};
+  await writeJson(join(resolvedOutput, "slide-ir.json"), doc.ir);
   await writeJson(join(resolvedOutput, "composition-report.json"), composition.report);
-  await writeFile(join(resolvedOutput, "index.html"), htmlDocument(renderPlan, options.repairLevel ?? 0, assetById, tokens, choices), "utf8");
-  await writeFile(join(resolvedOutput, "speaker-notes.md"), renderSpeakerNotes(renderPlan), "utf8");
+  await writeFile(join(resolvedOutput, "index.html"), documentFor(composition.choices), "utf8");
+  await writeFile(join(resolvedOutput, "speaker-notes.md"), renderSpeakerNotes(renderPlan, doc.authored), "utf8");
   await copyFile(resolve(planPath), join(resolvedOutput, "presentation-plan.source.json"));
   await writeJson(join(resolvedOutput, "presentation-plan.json"), plan);
   await writeJson(join(resolvedOutput, "design-tokens.json"), tokens);

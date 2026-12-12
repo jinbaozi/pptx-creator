@@ -340,6 +340,7 @@ function expectedOutputArtifacts(outputDir, packageRecord, context = {}) {
     "provenance.json",
     "design-profile.json",
   "composition-report.json",
+  "slide-ir.json",
     VISUAL_SCORECARD_PATH,
     "NOTICE",
     "speaker-notes.md",

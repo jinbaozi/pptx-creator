@@ -32,10 +32,12 @@ export function renderDeckShell(plan, repairLevel, slides, policy = {}) {
 `.replace(/[ \t]+\n/g, "\n");
 }
 
-export function renderSpeakerNotes(plan) {
+export function renderSpeakerNotes(plan, includeSources = false) {
+  const labels = new Map(plan.sources.map(s => [s.id, s.label]));
   const lines = [`# ${plan.deck.title} 演讲者备注`, ""];
   for (const slide of plan.slides) {
     lines.push(`## ${slide.order}. ${slide.title}`, "", slide.notes, "", `过渡：${slide.transition}`, "");
+    if (includeSources && slide.sourceRefs.length) lines.push("来源　" + slide.sourceRefs.map(k => labels.get(k)).join(" · "), "");
   }
   return `${lines.join("\n").trim()}\n`;
 }

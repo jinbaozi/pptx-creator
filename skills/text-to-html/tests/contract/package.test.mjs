@@ -173,3 +173,27 @@ test("build materializes every complete registered theme without changing the re
     assert.equal(themed.slides[1].layoutArchetype, plan.slides[1].layoutArchetype, themeId);
   }
 });
+
+test("the offline package binds a validated SlideIR with local media, plan bytes and connector endpoints", async t => {
+  const { path, plan } = await examplePlan("complex");
+  const output = await mkdtemp(join(tmpdir(), "text-to-html-ir-"));
+  t.after(() => rm(output, { recursive: true, force: true }));
+  await buildDeck(plan, path, output);
+  const { snapshot, walk } = await import("../../scripts/core/ir/snapshot.mjs");
+  const { sha256File } = await import("../../scripts/lib/utils.mjs");
+  const read = async file => JSON.parse(await readFile(join(output, file), "utf8"));
+  const pkg = await read("presentation-package.json");
+  const report = pkg.extensions["pptx-creator.text-to-html/v2"].reports.slideIR;
+  assert.equal(report.sha256, await sha256File(join(output, report.path)));
+  const { ir } = snapshot(await read(report.path));
+  assert.equal(ir.phase, "draft");
+  assert.deepEqual(ir.slides.map(s => s.id), plan.slides.map(s => s.id));
+  for (const asset of Object.values(ir.assets)) assert.equal(asset.sha256, await sha256File(join(output, asset.path)));
+  const html = await readFile(join(output, "index.html"), "utf8");
+  for (const slide of ir.slides) {
+    for (const { node } of walk(slide.nodes)) {
+      assert.ok(html.includes(`data-pptx-id="${node.id}"`));
+      if (node.role === "connector") assert.ok(html.includes(`data-source-id="${node.content.from.nodeRef}" data-target-id="${node.content.to.nodeRef}"`));
+    }
+  }
+});
