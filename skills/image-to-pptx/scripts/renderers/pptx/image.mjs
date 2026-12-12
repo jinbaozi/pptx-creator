@@ -26,11 +26,17 @@ export function projectImage({ ir }, analysis) {
           charSpacingPt: style.letterSpacingPx * 0.75, lineSpacingPt: paragraph.lineHeightPx * 0.75 };
       } else {
         obj.pixelBox = box;
-        if (content.kind === "shape") {
-          obj.shape = content.preset;
+        if (content.kind === "shape" || content.kind === "vector") {
+          if (content.kind === "vector") {
+            obj.polygon = content.geometry.commands.slice(0, -1).map(({ args: [x, y] }) => ({ x, y }));
+          } else obj.shape = content.preset;
+          const fill = node.fills?.[0];
+          if (fill?.type === "linear") obj.gradient = {
+            type: "linear", angle: fill.angleDeg, stops: fill.stops.map(({ offset, color }) => ({ position: offset, color }))
+          };
           obj.fill = !!node.fills?.length;
           obj.borderWidthPx = node.stroke?.widthPx ?? 0;
-          obj.color = node.fills?.[0]?.color ?? node.stroke?.color;
+          obj.color = fill?.color ?? fill?.stops?.[0].color ?? node.stroke?.color;
         } else if (content.kind === "connector") {
           obj.color = node.stroke.color;
           obj.widthPx = node.stroke.widthPx;

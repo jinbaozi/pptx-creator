@@ -15,6 +15,19 @@ import layer_recovery as layers  # noqa: E402
 
 
 class LayerRecoveryTest(unittest.TestCase):
+    def test_linear_background_and_foreground_have_separate_measured_masks(self):
+        image = Image.new("RGB", (160, 90))
+        draw = ImageDraw.Draw(image)
+        for x in range(image.width):
+            draw.line((x, 0, x, 89), (x, 20, 30))
+        draw.ellipse((60, 20, 100, 60), fill="#44CCFF")
+        sky, badge = layers.fit_surfaces(image, (0, 20, 30))
+        self.assertEqual(sky["gradient"]["type"], "linear")
+        self.assertEqual(sky["_surfaceMask"].getpixel((80, 40)), 0)
+        self.assertEqual(badge["color"], "#44CCFF")
+        self.assertTrue(3 < len(badge["polygon"]) <= 64)
+
+
     def test_alpha_mask_is_authoritative_and_digest_is_stable(self):
         image = Image.new("RGBA", (4, 2), (20, 30, 40, 0))
         image.putpixel((1, 0), (20, 30, 40, 255))

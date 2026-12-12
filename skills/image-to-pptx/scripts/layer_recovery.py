@@ -432,6 +432,131 @@ def component_regions(source: np.ndarray, min_area: int, connectivity: int = 8, 
         yield PixelBox(x, y, right - x, bottom - y), region.image
 
 
+def fit_surfaces(image, background):
+    """Fit observed smooth surfaces to one bounded contour and at most two RGB stops."""
+    from PIL import ImageDraw
+    from skimage.measure import approximate_polygon, find_contours
+    from skimage.morphology import dilation
+
+    rgb = np.asarray(image, dtype=np.int16)
+    height, width = rgb.shape[:2]
+    smooth = np.ones((height, width), dtype=bool)
+    for axis in (0, 1):
+        similar = np.max(np.abs(np.diff(rgb, axis=axis)), axis=-1) <= 10
+        along = smooth.T if axis else smooth
+        along[1:] &= similar.T if axis else similar
+        along[:-1] &= similar.T if axis else similar
+
+    def color(values):
+        return "#%02X%02X%02X" % tuple(np.rint(values).clip(0, 255).astype(int))
+
+    layers = []
+    for box, active in component_regions(smooth, max(100, width * height // 500), 4):
+        if min(box.w, box.h) < 6:
+            continue
+        # Fit on a deterministic subsample, then verify actual support pixel by pixel.
+        y, x = np.nonzero(active)
+        step = max(1, len(y) // 3000)
+        design = np.column_stack((x[::step] + box.x, y[::step] + box.y, np.ones(len(y[::step]))))
+        samples = rgb[y[::step] + box.y, x[::step] + box.x]
+        plane = np.linalg.lstsq(design, samples, rcond=None)[0]
+        error = np.linalg.norm(samples - design @ plane, axis=1)
+        if np.percentile(error, 95) > 14:
+            continue
+        start, top = max(0, box.x - 1), max(0, box.y - 1)
+        end, bottom = min(width, box.right + 1), min(height, box.bottom + 1)
+        w, h = end - start, bottom - top
+        # A linear gradient must have a single direction shared by the RGB channels.
+        direction = plane[:2, np.argmax(np.linalg.norm(plane[:2], axis=0))]
+        angle = math.atan2(direction[1], direction[0])
+        dx, dy = math.cos(angle), math.sin(angle)
+        span = abs(dx) * w + abs(dy) * h
+        center = np.array([start + (w-1)/2, top + (h-1)/2, 1]) @ plane
+        change = (dx * plane[0] + dy * plane[1]) * span
+        gradient = np.linalg.norm(change) > 14
+        if not gradient:
+            center = np.median(samples, axis=0)
+            if np.linalg.norm(center - background) <= 12:
+                continue
+        output = {"type": "shape", "shape": "rect", "fill": True, "color": color(center),
+                  "borderWidthPx": 0, "pixelBox": {"x": start, "y": top, "w": w, "h": h}}
+        expected = center
+        if gradient:
+            low, high = center - change/2, center + change/2
+            if min(low.min(), high.min()) < -1 or max(low.max(), high.max()) > 256:
+                continue
+            output["gradient"] = {"type": "linear", "angle": round(math.degrees(angle) % 360, 3),
+                                  "stops": [{"position": i, "color": color(v)} for i, v in enumerate((low, high))]}
+            rows, cols = np.ogrid[:h, :w]
+            dist = ((cols - (w-1)/2)*dx + (rows - (h-1)/2)*dy) / span
+            expected = center + dist[..., None] * change
+        mask = np.zeros((h, w), bool)
+        mask[box.y-top:box.bottom-top, box.x-start:box.right-start] = active
+        matching = np.linalg.norm(rgb[top:bottom, start:end] - expected, axis=2) < 16
+        support = dilation(mask) & matching
+        output["confidence"] = round(float((support & mask).sum() / mask.sum()), 4)
+        if output["confidence"] < .95:
+            continue
+        # Only trace the exterior. Its interior occluders retain independent layers.
+        boundary = max(find_contours(np.pad(support, 1), .5), key=len)
+        points = approximate_polygon(boundary, tolerance=1.25)[:-1] - .5
+        if not 3 <= len(points) <= 64:
+            continue
+        vertices = [{"x": float(x)+start, "y": float(y)+top} for y, x in points]
+        # The counters in editable glyphs also belong to the fitted underlay.
+        inside = Image.new("1", (w, h))
+        ImageDraw.Draw(inside).polygon([(float(x), float(y)) for y, x in points], fill=1)
+        support |= matching & np.asarray(inside)
+        output["polygon"] = vertices
+        output["metadata"] = {"traceContour": True}
+        output["_surfaceMask"] = Image.fromarray(support.astype(np.uint8)*255)
+        layers.append(output)
+    # A thin frame around a panel can span most of the page, while covering
+    # very few pixels. Fit only measured edge runs, leaving other ink unclaimed.
+    remaining = rgb_distances(image, background) > 12
+    for item in layers:
+        x, y, w, h = (item["pixelBox"][k] for k in ("x", "y", "w", "h"))
+        remaining[y:y+h, x:x+w] &= np.asarray(item["_surfaceMask"]) == 0
+    for b, active in component_regions(remaining, min(width, height)):
+        if active.mean() > .08 or min(b.w, b.h) < min(width, height)*.15:
+            continue
+        patch = rgb[b.y:b.bottom,b.x:b.right]
+        ys = np.flatnonzero(active.mean(axis=1) > .85)
+        xs = np.flatnonzero(active.mean(axis=0) > .85)
+        if len(xs) and len(ys) and np.ptp(xs) > .9*b.w and np.ptp(ys) > .9*b.h:
+            # JPEG ringing often extends several pixels beyond all four edges.
+            line = np.zeros_like(active)
+            line[ys,:] = line[:,xs] = True
+            outline = {"x": b.x+int(xs[0]), "y": b.y+int(ys[0]),
+                       "w": int(np.ptp(xs))+1, "h": int(np.ptp(ys))+1}
+            layers.append({"type": "shape", "shape": "rect", "pixelBox": outline,
+                           "fill": False, "color": color(np.median(patch[line & active], axis=0)),
+                           "borderWidthPx": max(1,round((len(xs)+len(ys))/4)),
+                           "confidence": round(float(active[line].mean()),4),
+                           "_surfaceMask": Image.fromarray((line & active).astype(np.uint8)*255)
+                                .crop((xs[0],ys[0],xs[-1]+1,ys[-1]+1))})
+        else:
+            # Trace an open, interrupted border as a filled narrow path.
+            middle = np.median(patch[active], axis=0)
+            close = active & (np.linalg.norm(patch - middle, axis=2) < 25)
+            for local, mask in component_regions(close, int(active.sum()*.45), 4):
+                contours = find_contours(np.pad(mask, 1), .5)
+                if sum(len(c) > 20 for c in contours) != 1:
+                    continue
+                boundary = max(contours, key=len)
+                points = approximate_polygon(boundary, tolerance=.8)[:-1] - .5
+                if not 3 <= len(points) <= 64:
+                    continue
+                x, y = b.x+local.x, b.y+local.y
+                layers.append({"type": "shape", "shape": "rect", "fill": True, "color": color(middle),
+                               "borderWidthPx": 0, "confidence": round(float(mask.sum()/active.sum()),4),
+                               "pixelBox": {"x": x, "y": y, "w": local.w, "h": local.h},
+                               "metadata": {"traceContour": True},
+                               "polygon": [{"x": float(u)+x,"y": float(v)+y} for v,u in points],
+                               "_surfaceMask": Image.fromarray(mask.astype(np.uint8)*255)})
+    return sorted(layers, key=lambda item: -item["pixelBox"]["w"] * item["pixelBox"]["h"])
+
+
 def _visit(mask: np.ndarray, connectivity: int, *, depth_first: bool = False):
     """Keep the original traversal order for contour sampling and palette ties."""
     width = mask.shape[1] + 2

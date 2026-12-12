@@ -177,12 +177,14 @@ function styleFor(object) {
         : "";
     const opacity = Number.isFinite(Number(object.opacity)) ? `opacity:${Number(object.opacity)};` : "";
     const background = object.gradient?.stops?.length
-      ? `background:linear-gradient(${Number(object.gradient.angle ?? 0)}deg,${object.gradient.stops.map((stop) => `${escapeHtml(stop.color)} ${Math.round(Number(stop.position ?? 0) * 100)}%`).join(",")});`
+      ? `background:linear-gradient(${Number(object.gradient.angle ?? 0) + 90}deg,${object.gradient.stops.map((stop) => `${escapeHtml(stop.color)} ${Math.round(Number(stop.position ?? 0) * 100)}%`).join(",")});`
       : `background:${object.color ?? "transparent"};`;
     const border = object.fill
       ? (object.line?.color ? `border:${Math.max(1, Number(object.line.widthPx ?? 1))}px ${escapeHtml(object.line.dash ?? "solid")} ${escapeHtml(object.line.color)};` : "")
       : `border:${Math.max(1, object.borderWidthPx ?? 1)}px solid ${object.color};box-sizing:border-box;`;
-    return `${common}${radius}${opacity}${object.fill ? background : ""}${border}`;
+    const clip = object.metadata?.traceContour
+      ? `clip-path:polygon(${object.polygon.map(p => `${p.x-box.x}px ${p.y-box.y}px`).join(",")});` : "";
+    return `${common}${radius}${opacity}${object.fill ? background : ""}${border}${clip}`;
   }
   if (object.type === "connector") {
     return `${common}background:${object.color};stroke:${object.color};stroke-width:${Math.max(1, object.widthPx ?? object.pixelBox.h ?? 1)};`;

@@ -67,8 +67,16 @@ function page(slide, ctx) {
       case "text": textLayer(node, item, ctx); break;
       case "image": localLayer(node, item, owners.get(id), ctx); break;
       case "shape":
-        node.content = { kind: "shape", preset: item.shape };
-        if (item.fill) node.fills = [solid(color)];
+        node.content = item.metadata?.traceContour ? {
+          kind: "vector", geometry: { viewBox: b, commands: [
+            ...item.polygon.map(({ x, y }, i) => ({ op: i ? "L" : "M", args: [x, y] })),
+            { op: "Z", args: [] }
+          ] }
+        } : { kind: "shape", preset: item.shape };
+        if (item.fill) node.fills = [item.gradient?.type === "linear" ? {
+          type: "linear", angleDeg: item.gradient.angle,
+          stops: item.gradient.stops.map(({ position, color }) => ({ offset: position, color }))
+        } : solid(color)];
         if (item.borderWidthPx) node.stroke = { color, widthPx: item.borderWidthPx };
         break;
       case "connector": {
