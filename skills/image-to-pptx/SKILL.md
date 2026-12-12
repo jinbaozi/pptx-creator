@@ -36,6 +36,7 @@ The command copies source files, performs OCR, scene, mask, and layer analysis, 
 
 ## Decisions
 
+- Use `--source-size` for native pixels when all inputs have identical dimensions. The default width is 1280 px. Inspect `slide-ir.json` for the selected layers and `run.json` for their snapshot digest.
 - Use `--langs eng`, `--langs chi_sim+eng`, or `--langs auto`. Explicit language requests must be installed; `auto` requires OSD script evidence before resolving to `chi_sim+eng` or `eng`. Missing packs or missing/unsupported script evidence fail deterministically; no language is silently substituted.
 - Use the default OCR confidence threshold `0.70`. Lowering it increases editable text but also increases factual risk; record any user-requested override.
 - Keep text whose confidence is below the threshold as a labeled local crop and in the low-confidence report. Never guess its content.

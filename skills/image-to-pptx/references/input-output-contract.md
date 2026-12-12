@@ -40,6 +40,7 @@ unavailable. Explicit requests are checked verbatim and are never replaced.
 ```text
 final.pptx
 analysis.json
+slide-ir.json
 ocr-report.json
 design-tokens.json
 sources/
@@ -66,6 +67,16 @@ html-package/                 optional
 ```
 
 `run.json` binds the accepted PPTX, preview, analysis, QA, sources, and optional HTML package by relative path and digest. A failed run keeps `failed-candidate.pptx`, `qa-report.json`, and `failure.json`, but never publishes `final.pptx`.
+
+Each rendered candidate has a local `slide-ir.json` in its own attempt directory.
+The selected copy is bound by `run.json` under `summary.slideIR` with the canonical
+snapshot digest, revision and resolution phase. A child revision references its
+parent snapshot. Validation replays the selected chain from the analysis and the
+font inventory. The slide uses 96 DPI pixel coordinates. OCR evidence retains
+the measured ink box, and the text placement and its bearing translation describe
+the Office layout. Local crops reference both the bitmap and its mask. A draft
+snapshot indicates incomplete face metadata. The snapshot is an audit artifact.
+Only the optional presentation package is exchanged between Skills.
 
 Preview rendering is pixel-exact. The renderer invokes `pdftoppm` with both
 `-scale-to-x WIDTH_PX` and `-scale-to-y HEIGHT_PX`; every page must have that
