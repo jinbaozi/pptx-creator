@@ -37,12 +37,16 @@ Every slide is activated and captured at:
 
 The standard viewport is the canonical component geometry for the optional presentation-package protocol. Preview paths are `preview/<viewport>/slide-NNN.png`.
 
+The build records the chosen layout in `slide-ir.json`. The `ir` entry in `composition-report.json` identifies the measured revision and its parent. Resolving a face requires Chromium platform-font evidence and an unambiguous local `fc-list` entry. Unavailable evidence, mixed faces, unmeasured ink or an undecided output mode keep the snapshot in `draft`. A draft cannot be consumed as resolved PPTX input. The HTML gate independently checks the actual rendered deck. A resolved layout alone never certifies publication.
+
 ## Blocking checks
 
 The report blocks:
 
-- missing component type-tier/QA-region metadata, a missing content root/footer marker, or an invalid semantic tier;
+- missing component type-tier/QA-region metadata, a missing content root or an unexpected footer count for the design, or an invalid semantic tier;
 - content outside its declared safe root or content/header collision with the footer safe band;
+- generated page labels or decorations on authored slides, or content outside their safe margins,
+- differences greater than 0.01 CSS px between measured object geometry and the active standard slide, comparing centre lines for horizontal and vertical connectors,
 - computed text below the declared display/title/section/body/label/source floor;
 - a title above its declared rendered-line maximum;
 - source evidence that remains truncated after the bounded two-line footer wrap;

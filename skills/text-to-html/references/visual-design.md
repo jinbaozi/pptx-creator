@@ -46,11 +46,12 @@ The Host selects the visual proposition, reference signals, theme, imagery strat
 ## Layout invariants
 
 - Use one `.pptx-slide` per 1280×720 canvas.
-- Preserve one stable margin/grid system and a footer-safe band.
+- Choose `swiss-data`, `keynote-black` or `editorial-magazine` for 12 columns. Choose `restrained-business` or `hardware-bento` for 24. Keep each object inside the token margins.
+- Keep claims and attributions on the canvas. Store source records in `sources.json` and source labels in the speaker notes. Omit automatic classification labels, folios, decorative shapes and cover metadata from authored slides.
 - Prefer flex/grid; reserve absolute positioning for the canvas, bounded decorations, and connector SVG.
 - Keep images proportional with `object-fit: contain|cover` and explicit focal position.
 - Give each major editable element `data-pptx-id`, `data-pptx-kind`, `data-type-tier`, and `data-qa-region`.
-- Mark the single semantic content root with `data-qa-content-root` and the footer safe band with `data-qa-footer`.
+- Mark the single semantic content root with `data-qa-content-root`. A locked design with a footer must declare its safe band with `data-qa-footer`.
 - Mark top-level collision modules with `data-qa-box`.
 - Use only local relative resources.
 - Keep notes in hidden `<aside class="speaker-notes">`.

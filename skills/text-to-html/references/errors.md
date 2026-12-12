@@ -45,3 +45,10 @@ All command-line failures write one JSON object to stderr with `status`, `code`,
 | `E_PROTOCOL_*` | Core protocol structure, path, reference, or validation state is invalid | Producer |
 
 Do not convert a blocking error to a warning. Preserve failed QA, provenance, and report artifacts for diagnosis; a pending or failed package is never complete delivery.
+
+## Authored content and measured layout
+
+- `E_WRITING_STYLE` blocks an authored build on a hard violation or an unresolved evidence request. Inspect `writing-report.json`, revise the source and renew the review. Draft preview preserves the input.
+- `E_GENERATED_CHROME` indicates automatic labels or decorations inside a content slide. Remove the generated element.
+- `E_SAFE_AREA` indicates a component outside the canvas margins. Reduce content or revise the approved composition.
+- `E_IR_LAYOUT_DRIFT` indicates a missing component or geometry that changes when the slide becomes active. Inspect the selected layout, local fonts and the standard preview.

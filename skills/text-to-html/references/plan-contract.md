@@ -67,6 +67,19 @@ Chapters and beats must each cover every slide exactly once and preserve slide o
 
 `pagination.pageBudgets` has one entry for every slide, in slide order. Each budget declares `maxWords`, `maxPrimarySupports`, `timeSeconds`, `mustKeepTogether`, `canSplit`, and `notesOnly`. If a thought continues to another slide, both pages must explicitly allow a split and declare a meaningful `semanticBreak`; `continuationOf` must point to an earlier slide. A page budget cannot declare fewer primary supports than its semantic slide contains.
 
+## Authored text
+
+Use `designIntent.writing_style` to set the deck profile. Set `slides[].writing_style` only where a slide needs a different profile. Changes to text, profiles or design require a fresh lock and review. The machine-readable [policy](../scripts/core/writing-styles/writing-policy.json) governs counts and patterns.
+
+| Profile | Authoring and review |
+| --- | --- |
+| `executive-brief` (default) | Open with a specific finding. Limit each body item to 22 graphemes and each slide to three information blocks. Check evidence before describing a trend. |
+| `engineering-spec` | State the mechanism, boundary, measured cost and trade-off. Keep terms consistent. Items over 60 graphemes or pages over 260 trigger a warning. |
+| `editorial-minimal` | Advance one observable fact per paragraph. Allow at most three measured lines per paragraph. |
+| `product-keynote` | Use one focus, at most 15 graphemes across the slide and no supporting caption. |
+
+Run `node scripts/verify/lint_text.mjs presentation-plan.json --format json` to locate source issues. The same checker accepts SlideIR and static HTML. The build checks the actual slide content and uses measured lines when available. Inspect `writing-report.json` for object IDs and ranges. The runtime does not infer source exemptions or rewrite claims. An unverified trend needs review. Use a concrete sourced figure without a trend claim if evidence cannot be established. Keep authored copy free of decorative headers, footers, generic labels and closing summaries. Preserve attribution, uncertainty labels and licensing records.
+
 ## Design intent and semantic slides
 
 `designIntent` is a deliberate visual direction, not a renderer preference. It contains:
