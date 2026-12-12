@@ -9,10 +9,13 @@ import json
 import math
 import sys
 from collections import Counter, defaultdict
+from functools import lru_cache
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 
 from PIL import Image, ImageChops, ImageStat
+import numpy as np
 import pytesseract
 
 THRESHOLDS = {
@@ -55,6 +58,38 @@ SEVERITY_WEIGHTS = {
 }
 
 
+def _rgb(source: Path | BytesIO | Image.Image) -> Image.Image:
+    """Decode one immutable RGB image, or reuse the current page's pixels."""
+    if isinstance(source, Image.Image):
+        return source
+    with Image.open(source) as opened:
+        return opened.convert("RGB")
+
+
+class _PageEvidence:
+    """Only pixel observations are reusable. Never cache object IDs or verdicts."""
+
+    def __init__(self, source, render):
+        self.images = _rgb(source), _rgb(render)
+        self.results = {}
+        self.full = None
+
+    def page(self, diff):
+        if self.full is None:
+            self.full = pixel_metrics(*self.images, diff)
+        elif self.full["sizeMatch"]:
+            ImageChops.difference(*self.images).save(diff)
+        return self.full
+
+    def observe(self, operation, *args, separate=False):
+        # Distinct crops, exclusion boxes and OCR settings must never alias.
+        key = operation, separate, json.dumps(args, sort_keys=True)
+        if key not in self.results:
+            self.results[key] = (tuple(operation(image, *args) for image in self.images)
+                                 if separate else operation(*self.images, *args))
+        return self.results[key]
+
+
 def text_key(value: str) -> str:
     return "".join(character for character in value.upper() if character.isalnum())
 
@@ -79,6 +114,8 @@ def cer(left: str, right: str) -> float:
     """
     left = normalize_ocr_text(left)
     right = normalize_ocr_text(right)
+    if left == right:
+        return 0.0
     previous = list(range(len(right) + 1))
     for index, left_character in enumerate(left, 1):
         row = [index]
@@ -124,11 +161,11 @@ def _rgb_distance(left: tuple[int, int, int], right: tuple[int, int, int]) -> fl
 def _edge_colors(image: Image.Image, box: tuple[int, int, int, int]) -> list[tuple[int, int, int]]:
     left, top, right, bottom = box
     samples: list[tuple[int, int, int]] = []
+    x0, x1 = max(0, left - 2), min(image.width, right + 2)
     for y in range(max(0, top - 2), min(image.height, bottom + 2)):
-        for x in range(max(0, left - 2), min(image.width, right + 2)):
-            if left <= x < right and top <= y < bottom:
-                continue
-            samples.append(image.getpixel((x, y)))
+        spans = ((x0, left), (right, x1)) if top <= y < bottom else ((x0, x1),)
+        for start, end in spans:
+            samples.extend(image.getpixel((x, y)) for x in range(start, end))
     return [color for color, _ in Counter(samples).most_common(4)]
 
 
@@ -182,14 +219,17 @@ def measured_region_box(
         min(render_image.height, bottom + padding),
     )
     search = render_image.crop(search_box)
-    mask = Image.new("1", search.size, 0)
-    matches = [
-        1 if min(_rgb_distance(pixel, candidate) for candidate in signature) <= 14 else 0
-        for pixel in search.getdata()
-    ]
-    mask.putdata(matches)
-    localized = mask.getbbox()
-    matched_pixels = sum(matches)
+    # Squared RGB distances are exact in int32. Bound intermediate storage
+    # to a strip, irrespective of the region or number of signature colours.
+    matches = np.zeros((search.height, search.width), dtype=bool)
+    for y in range(0, search.height, 128):
+        strip = search.crop((0, y, search.width, min(y + 128, search.height)))
+        pixels = np.asarray(strip, dtype=np.int32)
+        for color in np.asarray(signature, dtype=np.int32):
+            delta = pixels - color
+            matches[y:y + 128] |= np.einsum("ijk,ijk->ij", delta, delta) <= 14 ** 2
+    localized = Image.fromarray(matches).getbbox()
+    matched_pixels = int(matches.sum())
     if localized is None or matched_pixels / area < 0.005:
         return None, {"status": "unavailable", "method": "source-color-localization", "reason": "insufficient-render-evidence"}
     measured = {
@@ -224,7 +264,6 @@ def ssim_v2(left: Image.Image, right: Image.Image) -> float:
     """Measure RGB SSIM with the single versioned pptx-creator configuration."""
     if left.size != right.size:
         raise ValueError("SSIM inputs must have identical dimensions")
-    import numpy as np
     from skimage.metrics import structural_similarity
 
     left_array = np.asarray(left.convert("RGB"), dtype=np.uint8)
@@ -272,14 +311,10 @@ def tolerant_iou(left: dict[str, float], right: dict[str, float]) -> float:
     return intersection / max(1, union)
 
 
-def ocr_lines(path: Path, langs: str) -> tuple[str, list[dict[str, Any]]]:
-    with Image.open(path) as opened:
-        payload = pytesseract.image_to_data(
-            opened.convert("RGB"),
-            lang=langs,
-            config="--psm 11",
-            output_type=pytesseract.Output.DICT,
-        )
+def ocr_lines(path: Path | Image.Image, langs: str) -> tuple[str, list[dict[str, Any]]]:
+    payload = pytesseract.image_to_data(
+        _rgb(path), lang=langs, config="--psm 11", output_type=pytesseract.Output.DICT,
+    )
     groups: dict[tuple[int, int, int], list[dict[str, Any]]] = defaultdict(list)
     words: list[str] = []
     for index, value in enumerate(payload.get("text", [])):
@@ -324,7 +359,7 @@ def ocr_lines(path: Path, langs: str) -> tuple[str, list[dict[str, Any]]]:
 
 
 def localized_ocr_lines(
-    path: Path, expected: list[dict[str, Any]], langs: str
+    path: Path | Image.Image, expected: list[dict[str, Any]], langs: str
 ) -> list[dict[str, Any]]:
     """Measure each declared native line inside its own source-bound region.
 
@@ -332,84 +367,83 @@ def localized_ocr_lines(
     cards. Local single-line OCR measures the actual glyph box without
     changing the acceptance threshold.
     """
-    with Image.open(path) as opened:
-        image = opened.convert("RGB")
-        measured = []
-        for item in expected:
-            source_box = item.get("renderBox") or item["pixelBox"]
-            left = max(0, math.floor(source_box["x"] - 6))
-            top = max(0, math.floor(source_box["y"] - 4))
-            right = min(image.width, math.ceil(source_box["x"] + source_box["w"] + 6))
-            bottom = min(image.height, math.ceil(source_box["y"] + source_box["h"] + 4))
-            crop = image.crop((left, top, right, bottom))
-            ocr_crop = (
-                crop.getchannel("R").point(lambda value: 255 if value > 130 else 0)
-                if item.get("recognitionPass") == "red-threshold-130"
-                else crop
-            )
-            payload = pytesseract.image_to_data(
-                ocr_crop,
-                lang=langs,
-                config="--psm 7",
-                output_type=pytesseract.Output.DICT,
-            )
-            recognized_words = []
-            for index, raw in enumerate(payload.get("text", [])):
-                text = str(raw).strip()
-                if not text:
-                    continue
-                try:
-                    confidence = float(payload["conf"][index])
-                    box = {
-                        "x": left + int(payload["left"][index]),
-                        "y": top + int(payload["top"][index]),
-                        "w": int(payload["width"][index]),
-                        "h": int(payload["height"][index]),
-                    }
-                except (KeyError, TypeError, ValueError):
-                    continue
-                if confidence < 0 or box["w"] <= 0 or box["h"] <= 0:
-                    continue
-                recognized_words.append({"text": text, "pixelBox": box})
-            expected_word_count = max(1, len(str(item.get("text", "")).split()))
-            selected_words = recognized_words
-            if recognized_words:
-                best: tuple[float, int, int] | None = None
-                minimum_length = max(1, expected_word_count - 1)
-                maximum_length = min(len(recognized_words), expected_word_count + 2)
-                for length in range(minimum_length, maximum_length + 1):
-                    for start in range(0, len(recognized_words) - length + 1):
-                        candidate = " ".join(
-                            word["text"]
-                            for word in recognized_words[start : start + length]
-                        )
-                        score = cer(text_key(item.get("text", "")), text_key(candidate))
-                        score += abs(length - expected_word_count) * 0.02
-                        choice = (score, start, length)
-                        if best is None or choice < best:
-                            best = choice
-                if best is not None:
-                    _, start, length = best
-                    selected_words = recognized_words[start : start + length]
-            words = [word["text"] for word in selected_words]
-            boxes = [word["pixelBox"] for word in selected_words]
-            if boxes:
-                x = min(box["x"] for box in boxes)
-                y = min(box["y"] for box in boxes)
-                far_x = max(box["x"] + box["w"] for box in boxes)
-                far_y = max(box["y"] + box["h"] for box in boxes)
-                pixel_box = {"x": x, "y": y, "w": far_x - x, "h": far_y - y}
-            else:
-                pixel_box = {"x": left, "y": top, "w": 0, "h": 0}
-            measured.append(
-                {
-                    "id": item["id"],
-                    "text": " ".join(words),
-                    "rawText": " ".join(word["text"] for word in recognized_words),
-                    "pixelBox": pixel_box,
-                    "recognitionPass": item.get("recognitionPass", "primary"),
+    image = _rgb(path)
+    measured = []
+    for item in expected:
+        source_box = item.get("renderBox") or item["pixelBox"]
+        left = max(0, math.floor(source_box["x"] - 6))
+        top = max(0, math.floor(source_box["y"] - 4))
+        right = min(image.width, math.ceil(source_box["x"] + source_box["w"] + 6))
+        bottom = min(image.height, math.ceil(source_box["y"] + source_box["h"] + 4))
+        crop = image.crop((left, top, right, bottom))
+        ocr_crop = (
+            crop.getchannel("R").point(lambda value: 255 if value > 130 else 0)
+            if item.get("recognitionPass") == "red-threshold-130"
+            else crop
+        )
+        payload = pytesseract.image_to_data(
+            ocr_crop,
+            lang=langs,
+            config="--psm 7",
+            output_type=pytesseract.Output.DICT,
+        )
+        recognized_words = []
+        for index, raw in enumerate(payload.get("text", [])):
+            text = str(raw).strip()
+            if not text:
+                continue
+            try:
+                confidence = float(payload["conf"][index])
+                box = {
+                    "x": left + int(payload["left"][index]),
+                    "y": top + int(payload["top"][index]),
+                    "w": int(payload["width"][index]),
+                    "h": int(payload["height"][index]),
                 }
-            )
+            except (KeyError, TypeError, ValueError):
+                continue
+            if confidence < 0 or box["w"] <= 0 or box["h"] <= 0:
+                continue
+            recognized_words.append({"text": text, "pixelBox": box})
+        expected_word_count = max(1, len(str(item.get("text", "")).split()))
+        selected_words = recognized_words
+        if recognized_words:
+            best: tuple[float, int, int] | None = None
+            minimum_length = max(1, expected_word_count - 1)
+            maximum_length = min(len(recognized_words), expected_word_count + 2)
+            for length in range(minimum_length, maximum_length + 1):
+                for start in range(0, len(recognized_words) - length + 1):
+                    candidate = " ".join(
+                        word["text"]
+                        for word in recognized_words[start : start + length]
+                    )
+                    score = cer(text_key(item.get("text", "")), text_key(candidate))
+                    score += abs(length - expected_word_count) * 0.02
+                    choice = (score, start, length)
+                    if best is None or choice < best:
+                        best = choice
+            if best is not None:
+                _, start, length = best
+                selected_words = recognized_words[start : start + length]
+        words = [word["text"] for word in selected_words]
+        boxes = [word["pixelBox"] for word in selected_words]
+        if boxes:
+            x = min(box["x"] for box in boxes)
+            y = min(box["y"] for box in boxes)
+            far_x = max(box["x"] + box["w"] for box in boxes)
+            far_y = max(box["y"] + box["h"] for box in boxes)
+            pixel_box = {"x": x, "y": y, "w": far_x - x, "h": far_y - y}
+        else:
+            pixel_box = {"x": left, "y": top, "w": 0, "h": 0}
+        measured.append(
+            {
+                **({"id": item["id"]} if "id" in item else {}),
+                "text": " ".join(words),
+                "rawText": " ".join(word["text"] for word in recognized_words),
+                "pixelBox": pixel_box,
+                "recognitionPass": item.get("recognitionPass", "primary"),
+            }
+        )
     return measured
 
 
@@ -482,102 +516,98 @@ def ocr_evidence_cer(
     return min(1.0, numerator / denominator)
 
 
-def pixel_metrics(source: Path, render: Path, diff_path: Path) -> dict[str, Any]:
-    with Image.open(source) as source_image, Image.open(render) as render_image:
-        left = source_image.convert("RGB")
-        right = render_image.convert("RGB")
-        if left.size != right.size:
-            return {
-                "sizeMatch": False,
-                "sourceSize": {"width": left.width, "height": left.height},
-                "renderSize": {"width": right.width, "height": right.height},
-                "ssim": None,
-                "ssimStatus": {"status": "unavailable", "reason": "size-mismatch"},
-                "ssimMetric": ssim_metadata(),
-                "normalizedMae": None,
-                "worstTileMae": None,
-                "worstTileBadPixelRatio": None,
-            }
-        difference = ImageChops.difference(left, right)
-        diff_path.parent.mkdir(parents=True, exist_ok=True)
-        difference.save(diff_path)
-        normalized_mae = sum(ImageStat.Stat(difference).mean) / (3 * 255)
-        try:
-            ssim = ssim_v2(left, right)
-            ssim_status = {"status": "available"}
-        except Exception as error:
-            ssim = None
-            ssim_status = {"status": "unavailable", "reason": str(error)}
-        tile_mae: list[float] = []
-        bad_ratio: list[float] = []
-        bad_mask = difference.convert("L").point(lambda value: 255 if value >= 24 else 0)
-        for top in range(0, left.height, 64):
-            for x in range(0, left.width, 64):
-                box = (x, top, min(left.width, x + 64), min(left.height, top + 64))
-                tile_mae.append(
-                    sum(ImageStat.Stat(difference.crop(box)).mean) / (3 * 255)
-                )
-        for top in range(0, left.height, 32):
-            for x in range(0, left.width, 32):
-                box = (x, top, min(left.width, x + 32), min(left.height, top + 32))
-                bad_ratio.append(ImageStat.Stat(bad_mask.crop(box)).mean[0] / 255)
-        result = {
-            "sizeMatch": True,
+def pixel_metrics(source: Path | Image.Image, render: Path | Image.Image, diff_path: Path) -> dict[str, Any]:
+    left, right = _rgb(source), _rgb(render)
+    if left.size != right.size:
+        return {
+            "sizeMatch": False,
             "sourceSize": {"width": left.width, "height": left.height},
             "renderSize": {"width": right.width, "height": right.height},
-            "ssim": round(max(-1, min(1, ssim)), 8) if ssim is not None else None,
-            "ssimStatus": ssim_status,
+            "ssim": None,
+            "ssimStatus": {"status": "unavailable", "reason": "size-mismatch"},
             "ssimMetric": ssim_metadata(),
-            "normalizedMae": round(normalized_mae, 8),
-            "worstTileMae": round(max(tile_mae, default=0), 8),
-            "worstTileBadPixelRatio": round(max(bad_ratio, default=0), 8),
+            "normalizedMae": None,
+            "worstTileMae": None,
+            "worstTileBadPixelRatio": None,
         }
-        return result
+    difference = ImageChops.difference(left, right)
+    diff_path.parent.mkdir(parents=True, exist_ok=True)
+    difference.save(diff_path)
+    normalized_mae = sum(ImageStat.Stat(difference).mean) / (3 * 255)
+    try:
+        ssim = ssim_v2(left, right)
+        ssim_status = {"status": "available"}
+    except Exception as error:
+        ssim = None
+        ssim_status = {"status": "unavailable", "reason": str(error)}
+    tile_mae: list[float] = []
+    bad_ratio: list[float] = []
+    bad_mask = difference.convert("L").point(lambda value: 255 if value >= 24 else 0)
+    for top in range(0, left.height, 64):
+        for x in range(0, left.width, 64):
+            box = (x, top, min(left.width, x + 64), min(left.height, top + 64))
+            tile_mae.append(
+                sum(ImageStat.Stat(difference.crop(box)).mean) / (3 * 255)
+            )
+    for top in range(0, left.height, 32):
+        for x in range(0, left.width, 32):
+            box = (x, top, min(left.width, x + 32), min(left.height, top + 32))
+            bad_ratio.append(ImageStat.Stat(bad_mask.crop(box)).mean[0] / 255)
+    result = {
+        "sizeMatch": True,
+        "sourceSize": {"width": left.width, "height": left.height},
+        "renderSize": {"width": right.width, "height": right.height},
+        "ssim": round(max(-1, min(1, ssim)), 8) if ssim is not None else None,
+        "ssimStatus": ssim_status,
+        "ssimMetric": ssim_metadata(),
+        "normalizedMae": round(normalized_mae, 8),
+        "worstTileMae": round(max(tile_mae, default=0), 8),
+        "worstTileBadPixelRatio": round(max(bad_ratio, default=0), 8),
+    }
+    return result
 
 
-def region_pixel_metrics(source: Path, render: Path, box: dict[str, Any]) -> dict[str, Any]:
+def region_pixel_metrics(source: Path | Image.Image, render: Path | Image.Image, box: dict[str, Any]) -> dict[str, Any]:
     """Compare one source-bound region without adding a new hard gate."""
-    with Image.open(source) as source_image, Image.open(render) as render_image:
-        left = source_image.convert("RGB")
-        right = render_image.convert("RGB")
-        if left.size != right.size:
-            return {
-                "sizeMatch": False,
-                "ssim": None,
-                "ssimStatus": {"status": "unavailable", "reason": "size-mismatch"},
-                "ssimMetric": ssim_metadata(),
-                "normalizedMae": None,
-                "pixelCount": 0,
-            }
-        safe = _safe_box(box, left.width, left.height)
-        if safe is None:
-            return {
-                "sizeMatch": True,
-                "ssim": None,
-                "ssimStatus": {"status": "unavailable", "reason": "invalid-box"},
-                "ssimMetric": ssim_metadata(),
-                "normalizedMae": None,
-                "pixelCount": 0,
-            }
-        source_crop = left.crop(safe)
-        render_crop = right.crop(safe)
-        difference = ImageChops.difference(source_crop, render_crop)
-        normalized_mae = sum(ImageStat.Stat(difference).mean) / (3 * 255)
-        try:
-            ssim = ssim_v2(source_crop, render_crop)
-            ssim_status = {"status": "available"}
-        except Exception as error:
-            ssim = None
-            ssim_status = {"status": "unavailable", "reason": str(error)}
-        result = {
-            "sizeMatch": True,
-            "ssim": round(max(-1, min(1, ssim)), 8) if ssim is not None else None,
-            "ssimStatus": ssim_status,
+    left, right = _rgb(source), _rgb(render)
+    if left.size != right.size:
+        return {
+            "sizeMatch": False,
+            "ssim": None,
+            "ssimStatus": {"status": "unavailable", "reason": "size-mismatch"},
             "ssimMetric": ssim_metadata(),
-            "normalizedMae": round(normalized_mae, 8),
-            "pixelCount": source_crop.width * source_crop.height,
+            "normalizedMae": None,
+            "pixelCount": 0,
         }
-        return result
+    safe = _safe_box(box, left.width, left.height)
+    if safe is None:
+        return {
+            "sizeMatch": True,
+            "ssim": None,
+            "ssimStatus": {"status": "unavailable", "reason": "invalid-box"},
+            "ssimMetric": ssim_metadata(),
+            "normalizedMae": None,
+            "pixelCount": 0,
+        }
+    source_crop = left.crop(safe)
+    render_crop = right.crop(safe)
+    difference = ImageChops.difference(source_crop, render_crop)
+    normalized_mae = sum(ImageStat.Stat(difference).mean) / (3 * 255)
+    try:
+        ssim = ssim_v2(source_crop, render_crop)
+        ssim_status = {"status": "available"}
+    except Exception as error:
+        ssim = None
+        ssim_status = {"status": "unavailable", "reason": str(error)}
+    result = {
+        "sizeMatch": True,
+        "ssim": round(max(-1, min(1, ssim)), 8) if ssim is not None else None,
+        "ssimStatus": ssim_status,
+        "ssimMetric": ssim_metadata(),
+        "normalizedMae": round(normalized_mae, 8),
+        "pixelCount": source_crop.width * source_crop.height,
+    }
+    return result
 
 
 def _metric_unavailable(reason: str, method: str = "source-render-crop") -> dict[str, Any]:
@@ -600,60 +630,58 @@ def _region_severity(profile: dict[str, Any]) -> float:
     return round(clamp(value, 0.1, 4.0), 6)
 
 
-def _crop_text(path: Path, box: dict[str, Any], langs: str) -> tuple[str, dict[str, Any]]:
+def _crop_text(path: Path | Image.Image, box: dict[str, Any], langs: str) -> tuple[str, dict[str, Any]]:
     """Run independent OCR on exactly one source/render crop."""
 
     try:
-        with Image.open(path) as opened:
-            image = opened.convert("RGB")
-            safe = _safe_box(box, image.width, image.height)
-            if safe is None:
-                return "", _metric_unavailable("invalid-box", "regional-ocr")
-            crop = image.crop(safe)
-            if crop.width < 2 or crop.height < 2:
-                return "", _metric_unavailable("empty-crop", "regional-ocr")
-            text = pytesseract.image_to_string(
-                crop,
-                lang=langs,
-                config="--psm 6",
-            )
-            return normalize_ocr_text(text), {"status": "measured", "method": "regional-ocr-psm-6"}
+        image = _rgb(path)
+        safe = _safe_box(box, image.width, image.height)
+        if safe is None:
+            return "", _metric_unavailable("invalid-box", "regional-ocr")
+        crop = image.crop(safe)
+        if crop.width < 2 or crop.height < 2:
+            return "", _metric_unavailable("empty-crop", "regional-ocr")
+        text = pytesseract.image_to_string(
+            crop,
+            lang=langs,
+            config="--psm 6",
+        )
+        return normalize_ocr_text(text), {"status": "measured", "method": "regional-ocr-psm-6"}
     except Exception as error:
         return "", _metric_unavailable(str(error), "regional-ocr")
 
 
-def _region_palette(path: Path, box: dict[str, Any]) -> tuple[list[tuple[int, int, int]], dict[str, Any]]:
+def _region_palette(path: Path | Image.Image, box: dict[str, Any]) -> tuple[list[tuple[int, int, int]], dict[str, Any]]:
     """Collect a bounded dominant palette from a real crop."""
 
     try:
-        with Image.open(path) as opened:
-            image = opened.convert("RGB")
-            safe = _safe_box(box, image.width, image.height)
-            if safe is None:
-                return [], _metric_unavailable("invalid-box", "regional-palette")
-            crop = image.crop(safe)
-            if crop.width < 1 or crop.height < 1:
-                return [], _metric_unavailable("empty-crop", "regional-palette")
-            # Keep runtime bounded while retaining stable semantic colours.
-            area = max(1, crop.width * crop.height)
-            stride = max(1, math.ceil(math.sqrt(area / 4096)))
-            samples = [crop.getpixel((x, y)) for y in range(0, crop.height, stride) for x in range(0, crop.width, stride)]
-            if not samples:
-                return [], _metric_unavailable("no-pixels", "regional-palette")
-            minimum = max(1, math.ceil(len(samples) * 0.002))
-            colors = [
-                color
-                for color, frequency in Counter(samples).most_common(8)
-                if frequency >= minimum
-            ]
-            if not colors:
-                return [], _metric_unavailable("no-dominant-colors", "regional-palette")
-            return colors, {"status": "measured", "method": "regional-dominant-palette", "sampleStride": stride}
+        image = _rgb(path)
+        safe = _safe_box(box, image.width, image.height)
+        if safe is None:
+            return [], _metric_unavailable("invalid-box", "regional-palette")
+        crop = image.crop(safe)
+        if crop.width < 1 or crop.height < 1:
+            return [], _metric_unavailable("empty-crop", "regional-palette")
+        # Keep runtime bounded while retaining stable semantic colours.
+        area = max(1, crop.width * crop.height)
+        stride = max(1, math.ceil(math.sqrt(area / 4096)))
+        samples = [crop.getpixel((x, y)) for y in range(0, crop.height, stride) for x in range(0, crop.width, stride)]
+        if not samples:
+            return [], _metric_unavailable("no-pixels", "regional-palette")
+        minimum = max(1, math.ceil(len(samples) * 0.002))
+        colors = [
+            color
+            for color, frequency in Counter(samples).most_common(8)
+            if frequency >= minimum
+        ]
+        if not colors:
+            return [], _metric_unavailable("no-dominant-colors", "regional-palette")
+        return colors, {"status": "measured", "method": "regional-dominant-palette", "sampleStride": stride}
     except Exception as error:
         return [], _metric_unavailable(str(error), "regional-palette")
 
 
-def _regional_palette_delta(source: Path, render: Path, box: dict[str, Any]) -> tuple[float | None, dict[str, Any], dict[str, Any]]:
+def _regional_palette_delta(source: Path | Image.Image, render: Path | Image.Image, box: dict[str, Any]) -> tuple[float | None, dict[str, Any], dict[str, Any]]:
     source_palette, source_status = _region_palette(source, box)
     render_palette, render_status = _region_palette(render, box)
     if not source_palette:
@@ -718,6 +746,8 @@ def measure_region_profile(
     slide: dict[str, Any],
     object_reports: list[dict[str, Any]],
     langs: str,
+    *,
+    evidence: _PageEvidence | None = None,
 ) -> dict[str, Any]:
     """Measure one RegionProfile from independent source/render crops.
 
@@ -734,7 +764,8 @@ def measure_region_profile(
     area_share = round(area / page_area, 6)
     severity = _region_severity(profile)
 
-    pixel = region_pixel_metrics(source_path, render_path, box)
+    evidence = evidence or _PageEvidence(source_path, render_path)
+    pixel = evidence.observe(region_pixel_metrics, box)
     region_ssim = pixel.get("ssim")
     ssim_status = dict(pixel.get("ssimStatus") or _metric_unavailable("missing-ssim-result", "regional-ssim"))
     if ssim_status.get("status") == "available":
@@ -742,8 +773,9 @@ def measure_region_profile(
     normalized_mae = pixel.get("normalizedMae")
     mae_status = {"status": "measured", "method": "regional-rgb-normalized-mae"} if normalized_mae is not None else _metric_unavailable("missing-mae-result", "regional-rgb-normalized-mae")
 
-    source_text, source_ocr_status = _crop_text(source_path, box, langs)
-    render_text, render_ocr_status = _crop_text(render_path, box, langs)
+    (source_text, source_ocr_status), (render_text, render_ocr_status) = evidence.observe(
+        _crop_text, box, langs, separate=True
+    )
     if source_ocr_status.get("status") != "measured":
         ocr_value = None
         ocr_status = source_ocr_status
@@ -755,19 +787,17 @@ def measure_region_profile(
         ocr_status = {"status": "measured", "method": "regional-ocr-cer", "sourceText": source_text, "renderText": render_text}
 
     bbox_iou, bbox_status = _region_bbox_iou(profile, slide.get("objects", []), object_reports)
-    palette_delta, palette_status, color_status = _regional_palette_delta(source_path, render_path, box)
+    palette_delta, palette_status, color_status = evidence.observe(_regional_palette_delta, box)
     crop_digests: dict[str, Any] = {}
     try:
-        with Image.open(source_path) as source_opened, Image.open(render_path) as render_opened:
-            source_image = source_opened.convert("RGB")
-            render_image = render_opened.convert("RGB")
-            source_safe = _safe_box(box, source_image.width, source_image.height)
-            render_safe = _safe_box(box, render_image.width, render_image.height)
-            if source_safe and render_safe:
-                crop_digests = {
-                    "sourceCropDigest": hashlib.sha256(source_image.crop(source_safe).tobytes()).hexdigest(),
-                    "renderCropDigest": hashlib.sha256(render_image.crop(render_safe).tobytes()).hexdigest(),
-                }
+        source_image, render_image = evidence.images
+        source_safe = _safe_box(box, source_image.width, source_image.height)
+        render_safe = _safe_box(box, render_image.width, render_image.height)
+        if source_safe and render_safe:
+            crop_digests = {
+                "sourceCropDigest": hashlib.sha256(source_image.crop(source_safe).tobytes()).hexdigest(),
+                "renderCropDigest": hashlib.sha256(render_image.crop(render_safe).tobytes()).hexdigest(),
+            }
     except Exception:
         crop_digests = {}
     impact = None
@@ -991,28 +1021,27 @@ def delta_e_2000(left: tuple[int, int, int], right: tuple[int, int, int]) -> flo
     )
 
 
-def palette(path: Path, exclude: list[dict[str, int]], limit: int = 12) -> list[tuple[int, int, int]]:
-    with Image.open(path) as opened:
-        image = opened.convert("RGB")
-        samples = []
-        for y in range(0, image.height, 4):
-            for x in range(0, image.width, 4):
-                if any(
-                    box["x"] <= x < box["x"] + box["w"]
-                    and box["y"] <= y < box["y"] + box["h"]
-                    for box in exclude
-                ):
-                    continue
-                samples.append(image.getpixel((x, y)))
-        # Keep stable semantic text colors whose exact pixels can occupy less
-        # than 0.1% of a slide. This corrects sampling loss; it does not change
-        # the Delta E threshold.
-        minimum = max(2, math.ceil(len(samples) * 0.0005))
-        return [
-            color
-            for color, frequency in Counter(samples).most_common()
-            if frequency >= minimum
-        ][:limit]
+def palette(path: Path | Image.Image, exclude: list[dict[str, int]], limit: int = 12) -> list[tuple[int, int, int]]:
+    image = _rgb(path)
+    samples = []
+    for y in range(0, image.height, 4):
+        for x in range(0, image.width, 4):
+            if any(
+                box["x"] <= x < box["x"] + box["w"]
+                and box["y"] <= y < box["y"] + box["h"]
+                for box in exclude
+            ):
+                continue
+            samples.append(image.getpixel((x, y)))
+    # Keep stable semantic text colors whose exact pixels can occupy less
+    # than 0.1% of a slide. This corrects sampling loss; it does not change
+    # the Delta E threshold.
+    minimum = max(2, math.ceil(len(samples) * 0.0005))
+    return [
+        color
+        for color, frequency in Counter(samples).most_common()
+        if frequency >= minimum
+    ][:limit]
 
 
 def clamp(value: float, minimum: float, maximum: float) -> float:
@@ -1093,11 +1122,12 @@ def object_diagnostics(
     render_path: Path,
     slide: dict[str, Any],
     rendered_text: list[dict[str, Any]],
+    *,
+    evidence: _PageEvidence | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any], list[dict[str, Any]]]:
     """Classify every declared region and emit object-level QA guidance."""
-    with Image.open(source_path) as opened_source, Image.open(render_path) as opened_render:
-        source_image = opened_source.convert("RGB")
-        render_image = opened_render.convert("RGB")
+    evidence = evidence or _PageEvidence(source_path, render_path)
+    source_image, render_image = evidence.images
     rendered_by_id = {
         item.get("id"): item for item in rendered_text if item.get("id")
     }
@@ -1114,10 +1144,8 @@ def object_diagnostics(
                 "method": "localized-ocr",
             }
         else:
-            rendered_box, geometry_measurement = measured_region_box(
-                source_image, render_image, source_box
-            )
-        metrics = region_pixel_metrics(source_path, render_path, source_box)
+            rendered_box, geometry_measurement = evidence.observe(measured_region_box, source_box)
+        metrics = evidence.observe(region_pixel_metrics, source_box)
         iou = tolerant_iou(source_box, rendered_box) if source_box and rendered_box else None
         text_match = None
         if category == "text":
@@ -1165,7 +1193,7 @@ def object_diagnostics(
                 or (category == "image" and abs(raw_dw) <= 2 and abs(raw_dh) <= 2)
             )
         )
-        geometry_measurement["repairEligible"] = repair_eligible
+        geometry_measurement = {**geometry_measurement, "repairEligible": repair_eligible}
         adjustment = {
             "id": item.get("id"),
             "category": category,
@@ -1197,9 +1225,8 @@ def object_diagnostics(
 
     # Background is a deliberate region category even though it has no native
     # object id.  Its metric is informational and never relaxes the page gates.
-    background_metrics = region_pixel_metrics(
-        source_path,
-        render_path,
+    background_metrics = evidence.observe(
+        region_pixel_metrics,
         {
             "x": 0,
             "y": 0,
@@ -1410,7 +1437,7 @@ def pass_metric(name: str, value: float | None) -> bool:
 
 def measure(args: argparse.Namespace) -> dict[str, Any]:
     analysis = json.loads(args.analysis.read_text(encoding="utf-8"))
-    render_pages = sorted(args.render_dir.glob("slide-*.png"))
+    render_pages = sorted(args.render_dir.glob("slide-*.png"), key=lambda page: int(page.stem.removeprefix("slide-")))
     if len(render_pages) != len(analysis["slides"]):
         return {
             "version": "1.0.0",
@@ -1423,28 +1450,39 @@ def measure(args: argparse.Namespace) -> dict[str, Any]:
             ],
             "calibration": [],
         }
+
+    # Scope reuse to one invocation. Byte equality checks both original and
+    # candidate, independently of names, slide indices or claimed hashes.
+    @lru_cache(maxsize=2)
+    def evidence_for(source: bytes, render: bytes) -> _PageEvidence:
+        return _PageEvidence(BytesIO(source), BytesIO(render))
+
+    sources = {s["id"]: args.package_root / s["normalizedPath"] for s in analysis["sources"]}
+    langs = analysis["ocr"]["langs"]
     measured_slides = []
     findings: list[str] = []
     calibration = []
     for index, (slide, render_page) in enumerate(zip(analysis["slides"], render_pages), 1):
-        source_path = args.package_root / next(
-            source["normalizedPath"]
-            for source in analysis["sources"]
-            if source["id"] == slide["sourceRef"]
-        )
+        source_path = sources[slide["sourceRef"]]
+        evidence = evidence_for(source_path.read_bytes(), render_page.read_bytes())
         diff = args.diff_dir / f"slide-{index:03d}.png"
-        pixel = pixel_metrics(source_path, render_page, diff)
-        source_text_global, _ = ocr_lines(source_path, analysis["ocr"]["langs"])
-        render_text_global, _ = ocr_lines(render_page, analysis["ocr"]["langs"])
+        pixel = evidence.page(diff)
+        (source_text_global, _), (render_text_global, global_lines) = evidence.observe(
+            ocr_lines, langs, separate=True
+        )
         expected = [
             item
             for item in slide["objects"]
             if item["type"] == "text"
             and item.get("confidence", 0) >= analysis["ocr"]["threshold"]
         ]
-        localized_lines = localized_ocr_lines(render_page, expected, analysis["ocr"]["langs"])
-        source_localized_lines = localized_ocr_lines(source_path, expected, analysis["ocr"]["langs"])
-        _, global_lines = ocr_lines(render_page, analysis["ocr"]["langs"])
+        regions = [
+            {"text": item["text"], "pixelBox": item.get("renderBox") or item["pixelBox"],
+             "recognitionPass": item.get("recognitionPass", "primary")}
+            for item in expected
+        ]
+        source_localized_lines, render_lines = evidence.observe(localized_ocr_lines, regions, langs, separate=True)
+        localized_lines = [{**render_lines[i], "id": item["id"]} for i, item in enumerate(expected)]
         rendered_lines = localized_lines + global_lines
         # Text fidelity uses independent OCR of the complete source and render.
         # The analysis objects are used for region geometry only; deriving the
@@ -1469,18 +1507,14 @@ def measure(args: argparse.Namespace) -> dict[str, Any]:
             for item in slide["objects"]
             if item["type"] == "image"
         ]
-        source_palette = palette(source_path, excluded)
-        render_palette = palette(render_page, excluded)
+        source_palette, render_palette = evidence.observe(palette, excluded, separate=True)
         deltas = sorted(
             min(delta_e_2000(color, candidate) for candidate in render_palette)
             for color in source_palette
         ) if source_palette and render_palette else []
         palette_p95 = deltas[max(0, math.ceil(len(deltas) * 0.95) - 1)] if deltas else None
         object_reports, region_summary, region_adjustments = object_diagnostics(
-            source_path,
-            render_page,
-            slide,
-            localized_lines,
+            source_path, render_page, slide, localized_lines, evidence=evidence,
         )
         # Bind object and synthetic diagnostics to the source-declared
         # RegionProfiles before computing regional metrics.  Overlapping
@@ -1512,12 +1546,7 @@ def measure(args: argparse.Namespace) -> dict[str, Any]:
                 adjustments.append(item)
         measured_regions = [
             measure_region_profile(
-                source_path,
-                render_page,
-                profile,
-                slide,
-                object_reports,
-                analysis["ocr"]["langs"],
+                source_path, render_page, profile, slide, object_reports, langs, evidence=evidence,
             )
             for profile in sorted(slide.get("regionProfiles", []), key=lambda item: str(item.get("id", "")))
         ]

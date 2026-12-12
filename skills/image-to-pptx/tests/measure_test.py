@@ -1,4 +1,7 @@
 import importlib.util
+import json
+from argparse import Namespace
+from unittest.mock import patch
 import tempfile
 import unittest
 from pathlib import Path
@@ -12,6 +15,56 @@ SPEC.loader.exec_module(MEASURE)
 
 
 class MeasureTest(unittest.TestCase):
+    def test_measure_scopes_cached_ocr_to_both_images_and_current_regions(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            render = root / "preview"
+            render.mkdir()
+            args = Namespace(analysis=root / "analysis.json", package_root=root,
+                             render_dir=render, diff_dir=root / "diff")
+            data = {"ocr": {"langs": "eng", "threshold": 0.7}, "sources": [], "slides": []}
+            # The first two pages have identical bytes and distinct object IDs.
+            # Page three moves the local crop, page four changes render pixels.
+            for i in range(1, 11):
+                frame = Image.new("RGB", (96, 64), "white")
+                source = f"source-{i}.png"
+                frame.save(root / source)
+                if i == 4:
+                    ImageDraw.Draw(frame).rectangle((0, 0, 60, 60), fill="black")
+                frame.save(render / f"slide-{i}.png")
+                box = {"x": 12 if i == 3 else 8, "y": 8, "w": 32, "h": 16}
+                obj = {"id": f"t-{i}", "type": "text", "text": "A", "confidence": 1, "pixelBox": box}
+                data["sources"].append({"id": source, "normalizedPath": source})
+                data["slides"].append({"id": f"s-{i}", "sourceRef": source, "objects": [obj],
+                                       "sizePx": {"width": 96, "height": 64}})
+            args.analysis.write_text(json.dumps(data))
+            payload = {"text": ["A"], "conf": [96], "left": [6], "top": [4], "width": [32], "height": [16]}
+            with patch.object(MEASURE.pytesseract, "image_to_data", return_value=payload) as ocr:
+                report = MEASURE.measure(args)
+            modes = [call.kwargs["config"] for call in ocr.call_args_list]
+            self.assertEqual(modes.count("--psm 11"), 4)
+            self.assertEqual(modes.count("--psm 7"), 6)
+            for i, slide in enumerate(report["slides"], 1):
+                self.assertEqual(slide["source"], f"source-{i}.png")
+                self.assertEqual(slide["render"], f"preview/slide-{i}.png")
+                self.assertEqual(slide["objectDiagnostics"][0]["id"], f"t-{i}")
+                self.assertEqual(slide["objectDiagnostics"][0]["renderedBox"]["x"], 12 if i == 3 else 8)
+                self.assertTrue((root / slide["diff"]).is_file())
+                self.assertEqual(slide["metrics"]["ssim"] == 1.0, i != 4)
+            self.assertEqual(report["status"], "failed")
+
+    def test_color_localization_uses_exact_inclusive_rgb_distance(self):
+        source = Image.new("RGB", (64, 160), "white")
+        render = source.copy()
+        box = {"x": 12, "y": 8, "w": 32, "h": 140}
+        ImageDraw.Draw(source).rectangle((12, 8, 43, 147), fill=(0, 30, 50))
+        ImageDraw.Draw(render).rectangle((13, 9, 44, 148), fill=(14, 30, 50))
+        render.putpixel((8, 8), (14, 31, 50))  # distance squared 197
+        render.putpixel((9, 9), (255, 30, 50))  # would overflow signed int16
+        observed, status = MEASURE.measured_region_box(source, render, box)
+        self.assertEqual(observed, {**box, "x": 13, "y": 9})
+        self.assertEqual(status["matchedPixelRatio"], 1)
+
     def test_cer_charges_missing_and_extra_characters(self):
         self.assertEqual(MEASURE.cer("ABC", "ABC"), 0)
         self.assertGreater(MEASURE.cer("ABC", "AB"), 0)
