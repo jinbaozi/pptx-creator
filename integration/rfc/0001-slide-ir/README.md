@@ -14,7 +14,7 @@
 | 将批处理改为有界任务 | 20、50 页图片分析均在约 180 s 后退出 | 页级作业、限定并发、可恢复证据、整份交付原子发布 |
 | 发行副本计入减半目标 | 43,098 行，JS/Python 检出重复率 2.74% | 物理行上限 21,549，规划 21,300。不得扣除分发副本 |
 
-**配套文件**　[Schema](slide-ir.schema.json) · [数据语义](contract.md) · [发布与评测](acceptance.md) · [设计与文风](design.md) · [行数清单](inventory.csv) · [性能原表](baseline.csv) · [验证脚本](verify.mjs)
+**配套文件**　[Schema](../../../skills/text-to-html/schemas/slide-ir.schema.json) · [数据语义](contract.md) · [发布与评测](acceptance.md) · [设计与文风](design.md) · [行数清单](inventory.csv) · [性能原表](baseline.csv) · [验证脚本](verify.mjs)
 
 ## 1　执行边界
 

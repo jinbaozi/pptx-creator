@@ -6,11 +6,13 @@ import Ajv from "ajv/dist/2020.js";
 
 const read = name => readFileSync(new URL(name, import.meta.url), "utf8");
 const load = name => JSON.parse(read(name));
-const schema = load("slide-ir.schema.json");
+const schemaFile = "../../../skills/text-to-html/schemas/slide-ir.schema.json";
+const schema = load(schemaFile);
 const validate = new Ajv({ strict: true, validateSchema: true }).compile(schema);
 const policy = load("writing-policy.json");
 const budget = load("budget.json");
 const hash = data => createHash("sha256").update(data).digest("hex");
+assert.equal(hash(read(schemaFile)), "7781a78f95460179d3d7fe990d5e390f4fca822bb2c783f9c1c09f235411f9e5");
 const sum = values => values.reduce((a, b) => a + b, 0);
 
 const rows = read("inventory.csv").trim().split("\n").slice(1).map(row => row.split(","));

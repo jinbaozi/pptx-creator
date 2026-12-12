@@ -1,6 +1,6 @@
 # SlideIR 数据契约与对象语义
 
-[返回 RFC](README.md) · [JSON Schema 2020-12](slide-ir.schema.json) · [示例集](examples/)
+[返回 RFC](README.md) · [JSON Schema 2020-12](../../../skills/text-to-html/schemas/slide-ir.schema.json) · [示例集](examples/)
 
 JSON Schema 规定可序列化形状。本文规定引用完整性、布局语义和渲染行为。两层校验都通过才能消费 resolved 快照。verify.mjs 只演示其中可用夹具验证的部分。示例均为结构测试，来源摘要、字体、裁剪资源由占位夹具表示，没有可发布的源文件或授权凭证。
 

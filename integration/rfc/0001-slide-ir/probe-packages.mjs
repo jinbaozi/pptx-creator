@@ -1,7 +1,7 @@
-// RFC experiment only. Build throw-away archives with the proposed schema.
+// Rebuild twice and verify isolated copies against the canonical contract.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -11,13 +11,13 @@ import { SKILL_NAMES } from "../../scripts/check-v2-skill-independence.mjs";
 
 const repo = fileURLToPath(new URL("../../../", import.meta.url));
 const temp = await mkdtemp(join(tmpdir(), "slide-ir-probe-"));
-const spec = await readFile(new URL("slide-ir.schema.json", import.meta.url));
+const spec = await readFile(new URL("../../../skills/text-to-html/schemas/slide-ir.schema.json", import.meta.url));
 const input = await Promise.all(["text","html","image"].map(async key =>
   JSON.parse(await readFile(new URL("examples/" + key + ".json", import.meta.url), "utf8"))));
 const env = { ...process.env, NODE_PATH: "", PYTHONPATH: "" };
 const install = ["ci", "--offline", "--ignore-scripts", "--no-fund", "--no-audit"];
 try {
-  for (const name of ["integration/protocol/presentation-package.schema.json",
+  for (const name of ["integration/contracts/copies.json", "integration/protocol/presentation-package.schema.json",
     "integration/scripts/validate-presentation-package.mjs", ...SKILL_NAMES.map(n => "skills/" + n)]) {
     await cp(join(repo, name), join(temp, name), {
       recursive: true, filter: path => !/(^|[/\\])(node_modules|output|dist|__pycache__)$/.test(path)
@@ -25,7 +25,7 @@ try {
   }
   for (const name of SKILL_NAMES) {
     const path = join(temp, "skills", name, "schemas", "slide-ir.schema.json");
-    await writeFile(path, spec, {flag:"wx"});
+    assert.deepEqual(await readFile(path), spec);
   }
   const { skills } = await packageV2Skills(temp);
   await verifyV2Skills(temp);

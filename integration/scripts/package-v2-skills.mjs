@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { checkSourceCopies } from "./check-source-copies.mjs";
 import { resolve, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { buildSkillPackage } from "./lib/skill-package.mjs";
@@ -14,6 +15,7 @@ export async function packageV2Skills(
     throw new Error(`V2 Skill independence gate failed: ${JSON.stringify(independence.findings)}`);
   }
 
+  await checkSourceCopies(repositoryRoot);
   for (const skillName of SKILL_NAMES) {
     results.push(await buildSkillPackage(join(repositoryRoot, "skills", skillName), outputRoot));
   }

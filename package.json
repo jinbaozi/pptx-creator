@@ -7,7 +7,9 @@
     "test:integration": "vitest run --config integration/vitest.config.mjs",
     "test:composition": "V2_COMPOSITION_RUN=1 vitest run --config integration/vitest.config.mjs integration/tests/v2-composition.test.mjs",
     "package:skills": "node integration/scripts/package-v2-skills.mjs",
-    "verify:skills": "node integration/scripts/verify-v2-skills.mjs"
+    "verify:skills": "node integration/scripts/verify-v2-skills.mjs",
+    "check:copies": "node integration/scripts/check-source-copies.mjs",
+    "sync:copies": "node integration/scripts/check-source-copies.mjs --write"
   },
   "dependencies": {
     "ajv": "8.17.1",
@@ -15,6 +17,7 @@
     "jszip": "3.10.1"
   },
   "devDependencies": {
+    "es-module-lexer": "2.3.1",
     "vitest": "4.1.10"
   }
 }

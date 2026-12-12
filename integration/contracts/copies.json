@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "files": [
+    {
+      "owner": "text-to-html",
+      "path": "schemas/slide-ir.schema.json",
+      "consumers": [
+        "html-to-pptx",
+        "image-to-pptx"
+      ],
+      "language": "json",
+      "dependencies": [],
+      "sha256": "7781a78f95460179d3d7fe990d5e390f4fca822bb2c783f9c1c09f235411f9e5"
+    }
+  ]
+}
