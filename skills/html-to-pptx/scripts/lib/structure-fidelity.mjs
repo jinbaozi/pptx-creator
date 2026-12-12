@@ -36,10 +36,6 @@ async function digestManifest(manifest, manifestPath) {
   return prefixedSha256(Buffer.from(canonicalManifest(manifest)));
 }
 
-async function digestPptx(pptxPath) {
-  return prefixedSha256(await readFile(resolve(pptxPath)));
-}
-
 function xmlAttribute(block, name) {
   return block.match(new RegExp(`\\b${name}="([^"]*)"`, "i"))?.[1] ?? null;
 }
@@ -361,9 +357,10 @@ function auditGroups(slide, tree) {
 }
 
 export async function auditStructureFidelity({ manifest, manifestPath, pptxPath }) {
-  const zip = await JSZip.loadAsync(await readFile(resolve(pptxPath)));
+  const bytes = await readFile(resolve(pptxPath));
+  const zip = await JSZip.loadAsync(bytes);
   const manifestHash = await digestManifest(manifest, manifestPath);
-  const pptxHash = await digestPptx(pptxPath);
+  const pptxHash = prefixedSha256(bytes);
   const textAudits = [];
   const headingAudits = [];
   const codeAudits = [];
@@ -483,6 +480,7 @@ export async function auditStructureFidelity({ manifest, manifestPath, pptxPath 
     if (!countPassed) findings.push(finding(slide.id, null, "chart-count", `Native chart count mismatch on ${slide.id}.`, slideAudit));
   }
 
+  const charts = [];
   for (const { slideId, element } of chartElements(manifest)) {
     const objects = objectsBySlide.get(slideId) ?? new Map();
     const object = objects.get(element.id);
@@ -529,21 +527,24 @@ export async function auditStructureFidelity({ manifest, manifestPath, pptxPath 
       passed
     };
     chartAudits.push(chartAudit);
+    charts.push({ id: element.id, kind: element.kind, chartPath, series: validateNativeChartData(element) });
     if (!relationshipPassed) findings.push(finding(slideId, element.id, "chart-relationship", `Native chart relationship is missing or not a graphicFrame for ${element.id}.`, chartAudit));
     if (!typePassed) findings.push(finding(slideId, element.id, "chart-type", `Native chart semantic type mismatch for ${element.id}.`, chartAudit));
     if (!noPrimitiveExpansion) findings.push(finding(slideId, element.id, "chart-expansion", `Native chart expanded into primitive descendants for ${element.id}.`, chartAudit));
   }
 
-  const chartData = chartAudits.length ? await runOoxmlTool("audit-charts",pptxPath,chartAudits.map(audit=>{
-    const element=chartElements(manifest).find(item=>item.slideId===audit.slideId&&item.element.id===audit.elementId).element;
-    return {id:audit.elementId,kind:element.kind,chartPath:audit.chartXmlPath,series:validateNativeChartData(element)};
-  })) : [];
-  for (const item of chartData) if (!item.passed) findings.push(finding(null,item.id,"chart-data","Chart cache/workbook does not match source data.",item));
-  const tableSources=(manifest.slides??[]).flatMap((slide,slideIndex)=>(slide.elements??[]).filter(e=>e.type==='table').map(element=>({
-    id:element.id,slideIndex,rows:element.sections?.length?element.sections.flatMap(section=>section.rows.map(row=>row.cells)):[...(element.headers?.length?[element.headers]:[]),...(element.rows??[])]
-  })));
-  const tables=tableSources.length?await runOoxmlTool("audit-tables",pptxPath,tableSources):[];
-  for(const item of tables)if(!item.passed)findings.push(finding(manifest.slides[item.slideIndex]?.id,item.id,"table-content","Native table text or merge topology differs from source.",item));
+  const tableSources = (manifest.slides ?? []).flatMap((slide, slideIndex) =>
+    (slide.elements ?? []).filter(e => e.type === "table").map(element => ({
+      id: element.id, slideIndex,
+      rows: element.sections?.length
+        ? element.sections.flatMap(section => section.rows.map(row => row.cells))
+        : [...(element.headers?.length ? [element.headers] : []), ...(element.rows ?? [])]
+    })));
+  const { chartData, tables } = charts.length || tableSources.length
+    ? await runOoxmlTool("audit-native", pptxPath, { charts, tables: tableSources })
+    : { chartData: [], tables: [] };
+  for (const item of chartData) if (!item.passed) findings.push(finding(null, item.id, "chart-data", "Chart cache/workbook does not match source data.", item));
+  for (const item of tables) if (!item.passed) findings.push(finding(manifest.slides[item.slideIndex]?.id, item.id, "table-content", "Native table text or merge topology differs from source.", item));
   const criticalCount = findings.filter((item) => item.severity === "critical").length;
   return {
     version: STRUCTURE_FIDELITY_REPORT_VERSION,
