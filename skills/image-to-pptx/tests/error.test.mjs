@@ -125,6 +125,9 @@ test("bounded calibration accepts text, shape, image, background, and z-order re
   assert.equal(slide.background, "#AABBCC");
   assert.ok(slide.objects[0].renderBox.x >= 0);
   assert.ok(slide.objects[0].style.fontSizePt <= 22.8);
+  assert.deepEqual(slide.objects[0].fontRepair, { fontSizePt: 22.8, charSpacingPt: 6 });
+  assert.deepEqual(slide.objects[0].style, analysis.slides[0].objects[0].style);
+  assert.equal(analysis.slides[0].objects[0].fontRepair, undefined);
   assert.ok(slide.objects[1].pixelBox.x <= 1280 && slide.objects[1].pixelBox.y >= 0);
   assert.equal(slide.objects[1].color, "#ABCDEF");
   assert.ok(slide.objects[2].pixelBox.x <= 1280 && slide.objects[2].pixelBox.y >= 0);

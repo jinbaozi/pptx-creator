@@ -120,7 +120,7 @@ async function run(command, args, options = {}) {
   try {
     return await execFileAsync(command, args, {
       cwd: options.cwd ?? SKILL_ROOT,
-      env: options.env ?? process.env,
+      env: { OMP_THREAD_LIMIT: "1", ...(options.env ?? process.env) },
       timeout: options.timeout ?? 180_000,
       maxBuffer: 20 * 1024 * 1024
     });
@@ -423,8 +423,15 @@ export function applyCalibration(analysis, visual) {
           w: Number(nextBox.w.toFixed(4)),
           h: Number(nextBox.h.toFixed(4))
         };
-        object.style.fontSizePt = Number(Math.max(6, object.style.fontSizePt * scale).toFixed(4));
-        object.style.charSpacingPt = Number(Math.max(-2, Math.min(8, Number(object.style.charSpacingPt ?? 0) + spacingDelta)).toFixed(4));
+        // Only a remeasurement can change the selected face and tier evidence.
+        // Keep the validated style intact until the planner commits the request.
+        if (Math.abs(scale - 1) >= 0.002 || Math.abs(spacingDelta) >= 0.05) {
+          const prior = object.fontRepair ?? object.style;
+          object.fontRepair = {
+            fontSizePt: Number(Math.max(6, prior.fontSizePt * scale).toFixed(4)),
+            charSpacingPt: Number(clampNumber(Number(prior.charSpacingPt ?? 0) + spacingDelta, -2, 8).toFixed(4))
+          };
+        }
         changes += 1;
         recordAction(slide, adjustment, null, null);
         continue;
@@ -524,8 +531,6 @@ function noObservableRouteDelta(currentVisual, candidateVisual, appliedActions =
 }
 
 async function runCandidate({ python, output, analysis, iteration, attemptId = String(iteration), appliedActions = [] }) {
-  // Reject stale font lineage before expensive rendering or candidate selection.
-  await validateFontInventory(output, analysis, {fontInventory:analysis.fontInventoryRef});
   const attempt = join(output, "reports", `attempt-${attemptId}`);
   await mkdir(attempt, { recursive: true });
   const analysisPath = join(attempt, "analysis.json");
@@ -540,7 +545,8 @@ async function runCandidate({ python, output, analysis, iteration, attemptId = S
   } else {
     await writeFile(analysisPath, `${JSON.stringify(candidateAnalysis, null, 2)}\n`);
   }
-  // Validate every candidate's plan/ref/digest before the renderer consumes it.
+  // Initial analysis and every rebuilt trial must independently pass both checks.
+  await validateFontInventory(output, candidateAnalysis, { fontInventory: candidateAnalysis.fontInventoryRef });
   await validateReconstructionPlan(output, candidateAnalysis);
   analysis = candidateAnalysis;
   const rendered = await renderPptx(analysisPath, pptxPath, editabilityPath, output);
