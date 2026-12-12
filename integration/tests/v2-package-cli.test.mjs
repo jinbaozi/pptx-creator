@@ -17,6 +17,12 @@ describe("V2 package and verify wrappers", () => {
       const second = await packageV2Skills(root, path.join(temporaryRoot, "second"));
       const verified = await verifyV2Skills(root, path.join(temporaryRoot, "second"));
 
+      const catalog = path.join(second.outputRoot, "text-to-html", "layout-archetypes");
+      const { definitions } = JSON.parse(fs.readFileSync(path.join(catalog, "registry.json")));
+      expect(definitions).toHaveLength(14);
+      for (const item of definitions) {
+        expect(JSON.parse(fs.readFileSync(path.join(catalog, item.path))).id).toBe(item.id);
+      }
       expect(first.status).toBe("passed");
       expect(second.status).toBe("passed");
       expect(verified.status).toBe("passed");

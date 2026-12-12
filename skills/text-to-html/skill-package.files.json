@@ -13,6 +13,7 @@
     "agents",
     "assets",
     "examples",
+    "layout-archetypes",
     "references",
     "schemas",
     "scripts",
@@ -24,6 +25,7 @@
     "package.json",
     "package-lock.json",
     "schemas/presentation-package.schema.json",
+    "layout-archetypes/registry.json",
     "scripts/validate-presentation-package.mjs",
     "scripts/run-pipeline.mjs"
   ],
@@ -31,6 +33,7 @@
     "scripts",
     "references",
     "examples",
+    "layout-archetypes",
     "tests",
     "schemas"
   ],
