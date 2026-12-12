@@ -22,9 +22,9 @@ export function textPages(data) {
     if (slide.slots) {
       const refs = slide.evidence?.sourceRefs;
       collect(slide.title, root + "/title", "title", refs);
-      if (slide.intent !== "cover") collect(slide.takeaway, root + "/takeaway", "subtitle", refs);
+      if (slide.intent !== "cover" && slide.takeaway !== slide.title) collect(slide.takeaway, root + "/takeaway", "subtitle", refs);
       collect(slide.slots, root + "/slots", "body", refs);
-      if (slide.intent === "cover" && !slide.slots.subtitle) collect(data.narrative?.thesis, "/narrative/thesis", "subtitle", refs);
+      if (slide.intent === "cover" && !slide.slots.subtitle && data.narrative?.thesis !== slide.title) collect(data.narrative?.thesis, "/narrative/thesis", "subtitle", refs);
     } else {
       collect(slide, root, "body");
     }

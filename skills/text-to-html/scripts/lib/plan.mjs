@@ -535,6 +535,12 @@ export async function scaffoldPlanFromSource(inputPath) {
   const { title, sections } = parseMarkdown(source);
   const deckId = planId(title);
   const sourceId = "source-input";
+  const claim = text => ({ text, factStatus: "provided", sourceRefs: [sourceId] });
+  const last = sections.at(-1);
+  // A source-authored action is already the closing. Never repeat it as
+  // a separate summary and never infer an action from an unrelated fact.
+  const closing = last.items.length <= 3 && /^(?:下一步|后续行动|行动项|next steps?|action items?)$/i.test(last.title)
+    ? sections.pop() : null;
   const slides = [{
     id: "slide-cover",
     order: 1,
@@ -548,26 +554,25 @@ export async function scaffoldPlanFromSource(inputPath) {
     transitionPurpose: "建立主题",
     speakerNotes: "由 Host 补充开场。",
     evidence: { sourceRefs: [sourceId], assetRefs: [] },
-    slots: { subtitle: "[待确认] 补充面向受众的副标题" }
+    slots: {}
   }];
   for (const section of sections) {
-    const chunks = [];
-    for (let index = 0; index < section.items.length; index += 3) chunks.push(section.items.slice(index, index + 3));
-    for (const [chunkIndex, chunk] of chunks.entries()) {
+    for (let start = 0; start < section.items.length; start += 3) {
+      const heading = start ? `${section.title}（续 ${start / 3}）` : section.title;
       slides.push({
         id: `slide-${slides.length + 1}`,
         order: slides.length + 1,
         intent: "bullets",
         layoutArchetype: "bullets",
-        title: chunkIndex === 0 ? section.title : `${section.title}（续）`,
-        takeaway: chunkIndex === 0 ? section.title : `${section.title}的后续要点 ${chunkIndex + 1}`,
+        title: heading,
+        takeaway: heading,
         focalPoint: "原文的三项以内支撑点",
         hierarchy: "evidence-first",
         visualRole: "编号支撑点",
         transitionPurpose: "承接原文顺序",
         speakerNotes: "脚手架仅保留原文结构；Host 必须重写为结论标题并核对一页一观点。",
         evidence: { sourceRefs: [sourceId], assetRefs: [] },
-        slots: { points: chunk.map((text) => ({ text, factStatus: "provided", sourceRefs: [sourceId] })) }
+        slots: { points: section.items.slice(start, start + 3).map(claim) }
       });
     }
   }
@@ -576,15 +581,17 @@ export async function scaffoldPlanFromSource(inputPath) {
     order: slides.length + 1,
     intent: "closing",
     layoutArchetype: "closing",
-    title: "下一步",
-    takeaway: "[待确认] 明确希望受众采取的行动",
-    focalPoint: "待确认的行动",
+    title: closing?.title ?? "下一步",
+    takeaway: closing?.title ?? "下一步",
+    focalPoint: "行动",
     hierarchy: "action-first",
     visualRole: "行动号召",
     transitionPurpose: "收束并行动",
-    speakerNotes: "Host 必须替换占位行动。",
+    speakerNotes: closing ? "核对行动、负责人和期限。" : "请补充原文未说明的行动。",
     evidence: { sourceRefs: [sourceId], assetRefs: [] },
-    slots: { action: { text: "[待确认] 明确希望受众采取的行动", factStatus: "placeholder", sourceRefs: [] } }
+    slots: closing
+      ? { action: claim(closing.items[0]), summary: closing.items.slice(1).map(claim) }
+      : { action: { text: "[待确认] 明确希望受众采取的行动", factStatus: "placeholder", sourceRefs: [] } }
   });
   for (const key of ["title", "takeaway"]) {
     const counts = new Map();
@@ -603,7 +610,7 @@ export async function scaffoldPlanFromSource(inputPath) {
       device: "投影或桌面浏览器",
       deliveryMode: "现场演讲",
       durationMinutes: Math.max(5, slides.length * 2),
-      desiredAction: "待确认行动",
+      desiredAction: closing?.items[0] ?? "待确认行动",
       networkPolicy: "prefer",
       quietConstraints: ["待确认"],
       brandConstraints: ["待确认"],
@@ -617,7 +624,7 @@ export async function scaffoldPlanFromSource(inputPath) {
     ],
     narrative: {
       framework: "保留原文顺序的待审脚手架",
-      thesis: "[待确认] 将原文重组为面向受众的单一结论。",
+      thesis: title,
       chapters: [{ id: "chapter-main", title: "原文结构", beatIds: ["beat-main"], slideIds: slides.map((slide) => slide.id) }],
       beats: [{ id: "beat-main", role: "context", text: "待确认原文叙事结构。", slideIds: slides.map((slide) => slide.id) }],
       titleChain: slides.map((slide) => slide.title),
