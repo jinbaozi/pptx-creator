@@ -1,6 +1,6 @@
 # RFC 0001　统一 SlideIR 与三个独立技能
 
-**阶段二设计记录**　｜　[阶段三首批实施](implementation.md)　｜　[文本渲染与 PPTX 联测](text-implementation.md)　｜　2026-12-12　｜　[基准 69f7f693](https://github.com/jinbaozi/pptx-creator/tree/69f7f693ef927bab887d4e3c623e263b1456e82d)　｜　内部数据版本 1.0.0-draft.1
+**阶段二设计记录**　｜　[阶段三首批实施](implementation.md)　｜　[文本渲染与 PPTX 联测](text-implementation.md)　｜　[04 · HTML 原生导出](html-implementation.md)　｜　2026-12-12　｜　[基准 69f7f693](https://github.com/jinbaozi/pptx-creator/tree/69f7f693ef927bab887d4e3c623e263b1456e82d)　｜　内部数据版本 1.0.0-draft.1
 
 **每个模块只维护一份源码，每个技能交付一份完整可执行目录。** 三条输入路径收敛到 SlideIR，HTML 与 PPTX 各保留一个渲染实现。共享模块在开发期复制到消费目录并校验摘要。用户端只安装选中的技能，保留原有 CLI、独立测试、资源来源、失败证据和可选的 presentation-package 1.0.0 交接。
 
