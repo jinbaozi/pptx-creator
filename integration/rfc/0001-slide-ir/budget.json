@@ -1,0 +1,16 @@
+{
+  "baseline": "69f7f693ef927bab887d4e3c623e263b1456e82d",
+  "limit": 21549,
+  "buckets": {
+    "T1": {"lines": 4324, "cap": 2200, "scope": "计划、叙事、来源、主题、CLI、IR 与文风"},
+    "T2": {"lines": 2151, "cap": 1400, "scope": "HTML 渲染、选版、浏览器运行资源"},
+    "T3": {"lines": 2230, "cap": 1300, "scope": "浏览器 QA、评审、证据、发布"},
+    "H1": {"lines": 8560, "cap": 3400, "scope": "DOM、布局采集、清单、CSS 与 SVG"},
+    "H2": {"lines": 2228, "cap": 1300, "scope": "原生对象、图表、分组与 OOXML 写入"},
+    "H3": {"lines": 3077, "cap": 1350, "scope": "字体度量、文字适配、布局安全"},
+    "H4": {"lines": 6802, "cap": 2750, "scope": "编排、IR 副本、回渲、结构与视觉验证"},
+    "I1": {"lines": 5868, "cap": 3000, "scope": "OCR、字体反推、分层与版面分析"},
+    "I2": {"lines": 1592, "cap": 1550, "scope": "PPTX 渲染副本与可选 HTML 交接"},
+    "I3": {"lines": 6266, "cap": 3050, "scope": "IR 副本、重建计划、修复、验证与发布"}
+  }
+}

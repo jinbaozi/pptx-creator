@@ -1,0 +1,29 @@
+{
+  "version": "1.0.0-draft.1",
+  "default": "executive-brief",
+  "enforceOn": ["authored", "rewritten"],
+  "reportOnlyOn": ["replica", "verbatim", "registered-name", "code", "citation"],
+  "styles": {
+    "executive-brief": {"maxBlocks": 3, "maxItem": 22, "warnPage": 160, "titleReview": "judgment", "trendRequiresData": true},
+    "engineering-spec": {"warnPage": 260, "warnItem": 60, "review": ["terms", "bounds", "tradeoff", "metric"]},
+    "editorial-minimal": {"maxParagraphLines": 3, "warnPage": 220, "warnItem": 80, "review": ["one-fact-per-paragraph"]},
+    "product-keynote": {"maxPage": 15, "maxBlocks": 1, "review": ["single-focus", "no-caption"]}
+  },
+  "banned": [
+    "赋能", "抓手", "闭环", "生态", "矩阵", "全景", "维度", "赛道", "底层逻辑", "顶层设计", "范式转移", "颠覆性", "里程碑式", "革命性的", "革命性", "无缝衔接", "深度融合", "保驾护航", "注入新动能",
+    "值得注意的是", "需要指出的是", "显而易见", "毫无疑问", "综上所述", "总而言之", "简而言之", "换句话说", "与此同时", "在此背景下", "基于此",
+    "令人惊叹", "无与伦比", "极致体验", "完美诠释", "璀璨", "重塑", "开启新篇章", "迈向新高度",
+    "本页展示了", "接下来我们将探讨", "以上内容仅供参考", "仅供参考", "全景洞察", "让我们一起探索", "显著的", "全方位的"
+  ],
+  "patterns": {
+    "parallel": "不仅[^。！？\\n]*?(?:而且|更是)",
+    "triple": "既[^。！？\\n]*?又[^。！？\\n]*?还",
+    "chain": "通过[^。！？\\n]*?实现[^。！？\\n]*?从而",
+    "rhetorical": "^(?:你是否曾|为什么.{1,40}?如此重要)",
+    "intro": "^(?:随着.{1,40}?的发展|在当今时代)",
+    "exclamation": "[!！]",
+    "footer": "(?:Confidential|Source:\\s*Internal Analysis|Section Overview|Page\\s*\\d+(?:\\s*of\\s*\\d+)?|All Rights Reserved|免责声明|仅供参考)"
+  },
+  "limits": {"maxEmDashesPerPage": 1, "consecutiveAbstractPrefixes": 3, "maxApprovedKeynoteExclamations": 1},
+  "unitSuffixes": ["ms", "s", "min", "h", "px", "pt", "GB", "MB", "MiB", "GHz", "kWh", "%", "‰", "倍", "元", "万元", "亿元", "万", "亿", "毫秒", "秒", "分钟", "页", "人", "台", "次"]
+}

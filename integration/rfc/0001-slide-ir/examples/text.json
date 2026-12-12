@@ -1,0 +1,177 @@
+{
+  "version": "1.0.0-draft.1",
+  "phase": "draft",
+  "meta": {
+    "id": "text-fixture",
+    "title": "契约样例",
+    "language": "zh-CN",
+    "input": "text",
+    "revision": 0,
+    "writing_style": "executive-brief"
+  },
+  "canvas": {
+    "width": 1280,
+    "height": 720,
+    "unit": "px",
+    "grid": {
+      "columns": 12,
+      "gap": 16,
+      "margin": {
+        "top": 48,
+        "bottom": 48,
+        "left": 72,
+        "right": 72
+      },
+      "baseline": 8
+    }
+  },
+  "theme": {
+    "id": "swiss-data",
+    "colors": {
+      "ink": "#112031",
+      "accent": "#0057B8",
+      "paper": "#FFFFFF"
+    },
+    "spaces": {
+      "gap": 16
+    },
+    "styles": {
+      "title": {
+        "families": [
+          "Noto Sans CJK SC",
+          "sans-serif"
+        ],
+        "sizePx": 44,
+        "weight": 400,
+        "color": {
+          "token": "ink"
+        },
+        "faceRef": "sc"
+      },
+      "body": {
+        "families": [
+          "Noto Sans CJK SC",
+          "sans-serif"
+        ],
+        "sizePx": 24,
+        "weight": 400,
+        "color": {
+          "token": "ink"
+        },
+        "faceRef": "sc"
+      }
+    }
+  },
+  "sources": {
+    "src": {
+      "type": "text",
+      "locator": "example-text",
+      "rights": "generated",
+      "sha256": "b99ce37df571217f9b4eafb5f4f2f6d6a4f5e14a44c898ce1fd7f4a998dbd987"
+    }
+  },
+  "assets": {},
+  "faces": {
+    "sc": {
+      "family": "Noto Sans CJK SC",
+      "postscriptName": "NotoSansCJKsc-Regular",
+      "weight": 400,
+      "italic": false,
+      "fileSha256": "2c003e48019e08d0d3b1264f7573dec4b5d5ba827032da83ab1172afe9553ca8",
+      "faceIndex": 2,
+      "embedding": "unknown"
+    }
+  },
+  "slides": [
+    {
+      "id": "s1",
+      "background": [
+        {
+          "type": "solid",
+          "color": {
+            "token": "paper"
+          }
+        }
+      ],
+      "nodes": [
+        {
+          "id": "headline",
+          "sourceRefs": [
+            "src"
+          ],
+          "role": "title",
+          "placement": {
+            "grid": {
+              "column": 1,
+              "span": 10,
+              "row": 4,
+              "rows": 10
+            }
+          },
+          "content": {
+            "kind": "text",
+            "paragraphs": [
+              {
+                "runs": [
+                  {
+                    "text": "Q3 营收 4200 万，同比增 38%",
+                    "styleRef": "title"
+                  }
+                ],
+                "align": "left",
+                "lineHeightPx": 54
+              }
+            ]
+          }
+        },
+        {
+          "id": "retention",
+          "sourceRefs": [
+            "src"
+          ],
+          "role": "body",
+          "placement": {
+            "grid": {
+              "column": 1,
+              "span": 7,
+              "row": 20,
+              "rows": 6
+            }
+          },
+          "content": {
+            "kind": "text",
+            "paragraphs": [
+              {
+                "runs": [
+                  {
+                    "text": "大客户续费率 94%。",
+                    "styleRef": "body"
+                  }
+                ],
+                "align": "left",
+                "lineHeightPx": 32
+              }
+            ]
+          }
+        }
+      ],
+      "focusRef": "headline",
+      "motions": [
+        {
+          "targetRef": "headline",
+          "trigger": "enter",
+          "effect": "fade",
+          "durationMs": 180,
+          "easing": {
+            "bezier": [
+              0.2,
+              0.0,
+              0.2,
+              1.0
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

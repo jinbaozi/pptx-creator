@@ -1,0 +1,434 @@
+{
+  "version": "1.0.0-draft.1",
+  "phase": "resolved",
+  "meta": {
+    "id": "html-fixture",
+    "title": "契约样例",
+    "language": "zh-CN",
+    "input": "html",
+    "revision": 0
+  },
+  "canvas": {
+    "width": 1280,
+    "height": 720,
+    "unit": "px",
+    "grid": {
+      "columns": 12,
+      "gap": 16,
+      "margin": {
+        "top": 48,
+        "bottom": 48,
+        "left": 72,
+        "right": 72
+      },
+      "baseline": 8
+    }
+  },
+  "theme": {
+    "id": "swiss-data",
+    "colors": {
+      "ink": "#112031",
+      "accent": "#0057B8",
+      "paper": "#FFFFFF"
+    },
+    "spaces": {
+      "gap": 16
+    },
+    "styles": {
+      "title": {
+        "families": [
+          "Noto Sans CJK SC",
+          "sans-serif"
+        ],
+        "sizePx": 44,
+        "weight": 400,
+        "color": {
+          "token": "ink"
+        },
+        "faceRef": "sc"
+      },
+      "body": {
+        "families": [
+          "Noto Sans CJK SC",
+          "sans-serif"
+        ],
+        "sizePx": 24,
+        "weight": 400,
+        "color": {
+          "token": "ink"
+        },
+        "faceRef": "sc"
+      }
+    }
+  },
+  "sources": {
+    "src": {
+      "type": "html",
+      "locator": "example-html",
+      "rights": "generated",
+      "sha256": "30201849151596369ce4d6b15c536b8713396130de5cdc352dbc05131fb8690c"
+    },
+    "data": {
+      "type": "data",
+      "locator": "fixture-series",
+      "sha256": "63a94855a96061ed0323a65bf120c4b4400642024264cf586907861db1dcad41",
+      "rights": "generated"
+    }
+  },
+  "assets": {},
+  "faces": {
+    "sc": {
+      "family": "Noto Sans CJK SC",
+      "postscriptName": "NotoSansCJKsc-Regular",
+      "weight": 400,
+      "italic": false,
+      "fileSha256": "2c003e48019e08d0d3b1264f7573dec4b5d5ba827032da83ab1172afe9553ca8",
+      "faceIndex": 2,
+      "embedding": "unknown"
+    }
+  },
+  "slides": [
+    {
+      "id": "s1",
+      "background": [
+        {
+          "type": "solid",
+          "color": {
+            "token": "paper"
+          }
+        }
+      ],
+      "nodes": [
+        {
+          "id": "headline",
+          "role": "title",
+          "placement": {
+            "box": {
+              "x": 72,
+              "y": 64.25,
+              "w": 980,
+              "h": 72
+            }
+          },
+          "sourceRefs": [
+            "src"
+          ],
+          "output": {
+            "mode": "native"
+          },
+          "content": {
+            "kind": "text",
+            "paragraphs": [
+              {
+                "runs": [
+                  {
+                    "text": "两周内完成三次测试",
+                    "styleRef": "title"
+                  }
+                ],
+                "align": "left",
+                "lineHeightPx": 54
+              }
+            ]
+          },
+          "evidence": {
+            "sourceRef": "src",
+            "observedBox": {
+              "x": 72,
+              "y": 64.25,
+              "w": 980,
+              "h": 72
+            }
+          },
+          "critical": true
+        },
+        {
+          "id": "group",
+          "role": "group",
+          "placement": {
+            "box": {
+              "x": 72,
+              "y": 170,
+              "w": 200,
+              "h": 48
+            }
+          },
+          "sourceRefs": [
+            "src"
+          ],
+          "output": {
+            "mode": "native"
+          },
+          "content": {
+            "kind": "group",
+            "children": [
+              {
+                "id": "chip",
+                "role": "artwork",
+                "placement": {
+                  "box": {
+                    "x": 0,
+                    "y": 0,
+                    "w": 80,
+                    "h": 48
+                  }
+                },
+                "sourceRefs": [
+                  "src"
+                ],
+                "output": {
+                  "mode": "native"
+                },
+                "content": {
+                  "kind": "shape",
+                  "preset": "roundRect",
+                  "cornerRadii": [
+                    8,
+                    8,
+                    8,
+                    8
+                  ]
+                },
+                "fills": [
+                  {
+                    "type": "linear",
+                    "angleDeg": 90,
+                    "stops": [
+                      {
+                        "offset": 0,
+                        "color": {
+                          "token": "accent"
+                        }
+                      },
+                      {
+                        "offset": 1,
+                        "color": "#14283B"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "id": "line",
+                "role": "connector",
+                "placement": {
+                  "box": {
+                    "x": 80,
+                    "y": 23,
+                    "w": 80,
+                    "h": 2
+                  }
+                },
+                "sourceRefs": [
+                  "src"
+                ],
+                "output": {
+                  "mode": "native"
+                },
+                "content": {
+                  "kind": "connector",
+                  "route": "straight",
+                  "from": {
+                    "nodeRef": "chip",
+                    "port": "east"
+                  },
+                  "to": {
+                    "nodeRef": "mark",
+                    "port": "west"
+                  }
+                },
+                "stroke": {
+                  "widthPx": 2,
+                  "color": "#14283B"
+                }
+              },
+              {
+                "id": "mark",
+                "role": "artwork",
+                "placement": {
+                  "box": {
+                    "x": 160,
+                    "y": 0,
+                    "w": 40,
+                    "h": 48
+                  }
+                },
+                "sourceRefs": [
+                  "src"
+                ],
+                "output": {
+                  "mode": "native"
+                },
+                "content": {
+                  "kind": "vector",
+                  "geometry": {
+                    "viewBox": {
+                      "x": 0,
+                      "y": 0,
+                      "w": 40,
+                      "h": 48
+                    },
+                    "commands": [
+                      {
+                        "op": "M",
+                        "args": [
+                          0,
+                          0
+                        ]
+                      },
+                      {
+                        "op": "L",
+                        "args": [
+                          40,
+                          24
+                        ]
+                      },
+                      {
+                        "op": "L",
+                        "args": [
+                          0,
+                          48
+                        ]
+                      },
+                      {
+                        "op": "Z",
+                        "args": []
+                      }
+                    ]
+                  }
+                },
+                "fills": [
+                  {
+                    "type": "solid",
+                    "color": "#0057B8"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "stats",
+          "role": "table",
+          "placement": {
+            "box": {
+              "x": 72,
+              "y": 260,
+              "w": 320,
+              "h": 112
+            }
+          },
+          "sourceRefs": [
+            "src"
+          ],
+          "output": {
+            "mode": "native"
+          },
+          "content": {
+            "kind": "table",
+            "widthsPx": [
+              160,
+              160
+            ],
+            "heightsPx": [
+              56,
+              56
+            ],
+            "cells": [
+              {
+                "row": 0,
+                "column": 0,
+                "colSpan": 2,
+                "header": true,
+                "paragraphs": [
+                  {
+                    "runs": [
+                      {
+                        "text": "测试次数",
+                        "styleRef": "body"
+                      }
+                    ],
+                    "align": "left",
+                    "lineHeightPx": 32
+                  }
+                ]
+              },
+              {
+                "row": 1,
+                "column": 0,
+                "paragraphs": [
+                  {
+                    "runs": [
+                      {
+                        "text": "第一周",
+                        "styleRef": "body"
+                      }
+                    ],
+                    "align": "left",
+                    "lineHeightPx": 32
+                  }
+                ]
+              },
+              {
+                "row": 1,
+                "column": 1,
+                "paragraphs": [
+                  {
+                    "runs": [
+                      {
+                        "text": "1",
+                        "styleRef": "body"
+                      }
+                    ],
+                    "align": "left",
+                    "lineHeightPx": 32
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "bar",
+          "role": "chart",
+          "placement": {
+            "box": {
+              "x": 480,
+              "y": 180,
+              "w": 680,
+              "h": 400
+            }
+          },
+          "sourceRefs": [
+            "src",
+            "data"
+          ],
+          "output": {
+            "mode": "native"
+          },
+          "content": {
+            "kind": "chart",
+            "chartType": "column",
+            "sourceRef": "data",
+            "dataSha256": "63a94855a96061ed0323a65bf120c4b4400642024264cf586907861db1dcad41",
+            "categories": [
+              "第一周",
+              "第二周"
+            ],
+            "series": [
+              {
+                "name": "次数",
+                "values": [
+                  1,
+                  2
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "notes": "合成数据，只用于测试对象映射。",
+      "focusRef": "headline"
+    }
+  ]
+}

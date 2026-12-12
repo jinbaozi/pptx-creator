@@ -1,0 +1,17 @@
+{
+  schema: 'urn:pptx-creator:slide-ir:1.0.0-draft.1',
+  positive: 3,
+  negative: 23,
+  contrastPairs: 70,
+  minContrast: 6.399842508951479,
+  budget: 21300,
+  sourceChecked: true
+}
+text-to-html 03d158547d536c44fb6a956c43b6bf74b51f0861bbdcde5e25000ec3953dcb94 byte-identical builds, isolated Ajv, 3/3 fixtures
+html-to-pptx 6e15415a708629bc9542d300df24cacd8b30ba7214c9b3545c9ad6daa85db49e byte-identical builds, isolated Ajv, 3/3 fixtures
+image-to-pptx 7b7248ed88691cc1a996bb8dc1e1ab8033df3c54aa69b7013b2620e11535e41f byte-identical builds, isolated Ajv, 3/3 fixtures
+
+ Test Files  7 passed (7)
+      Tests  36 passed | 1 skipped (37)
+   Start at  09:38:08
+   Duration  5.03s (transform 531ms, setup 0ms, import 1.77s, tests 6.11s, environment 1ms)

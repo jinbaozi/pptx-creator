@@ -1,0 +1,26 @@
+{
+  "version": "1.0.0-draft.1",
+  "roles": ["background","surface","ink","muted","primary","secondary","success","warning","danger"],
+  "themes": {
+    "swiss-data": {
+      "palette": ["#FFFFFF","#F0F3F5","#121821","#435262","#00449D","#A12F20","#126048","#764500","#982222"],
+      "columns": 12, "marginXY": [72,56], "gap": 16, "baseline": 8, "base": 24, "ratio": 1.25, "leading": [1.14,1.45], "trackingEm": [-0.02,0], "display": "Inter", "radius": 0
+    },
+    "keynote-black": {
+      "palette": ["#0A0B0E","#171A20","#FAFAFC","#B6BCC6","#A2C6FF","#DFBE98","#85E2B5","#FFCF7B","#FFA49A"],
+      "columns": 12, "marginXY": [104,80], "gap": 24, "baseline": 8, "base": 26, "ratio": 1.414, "leading": [1.1,1.4], "trackingEm": [-0.035,0], "display": "Inter", "radius": 0
+    },
+    "restrained-business": {
+      "palette": ["#FFFFFF","#EFF4F8","#152D46","#445568","#003D75","#13635B","#106242","#734800","#942A30"],
+      "columns": 24, "marginXY": [64,48], "gap": 12, "baseline": 4, "base": 22, "ratio": 1.2, "leading": [1.2,1.5], "trackingEm": [-0.01,0], "display": "Source Sans 3", "radius": 0
+    },
+    "editorial-magazine": {
+      "palette": ["#FAF7EE","#F3EEE2","#262019","#5C5247","#823024","#345346","#265C40","#744200","#8C2227"],
+      "columns": 12, "marginXY": [88,64], "gap": 24, "baseline": 8, "base": 24, "ratio": 1.333, "leading": [1.15,1.55], "trackingEm": [-0.015,0.01], "display": "Noto Serif CJK SC", "radius": 0
+    },
+    "hardware-bento": {
+      "palette": ["#F3F5F6","#FFFFFF","#10171C","#465261","#004D95","#485371","#155D50","#794800","#9B2530"],
+      "columns": 24, "marginXY": [72,56], "gap": 12, "baseline": 8, "base": 22, "ratio": 1.25, "leading": [1.16,1.44], "trackingEm": [-0.02,0], "display": "Inter", "radius": 12
+    }
+  }
+}
