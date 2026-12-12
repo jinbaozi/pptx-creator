@@ -329,20 +329,22 @@ function shapeFill(object) {
   };
 }
 
-function shapeLine(object) {
+function shapeLine(object, size) {
   const style = object.style && typeof object.style === "object" ? object.style : {};
   const explicit = object.line && typeof object.line === "object" ? object.line : {};
-  const widthPx = Number(explicit.widthPx ?? style.borderWidthPx ?? object.borderWidthPx);
+  const widthPx = Number(explicit.widthPx ?? style.borderWidthPx ?? object.borderWidthPx ?? object.widthPx);
   const widthPt = Number(explicit.width ?? explicit.pt ?? style.borderWidth ?? object.borderWidthPt);
   const borderWidth = Number.isFinite(widthPt)
     ? widthPt
-    : Number.isFinite(widthPx) ? widthPx * 0.75 : (object.fill ? 0 : 0.75);
+    : Number.isFinite(widthPx) ? widthPx * size.widthIn * 72 / size.widthPx : (object.fill ? 0 : 0.75);
+  // PptxGenJS substitutes 1 pt for a numeric zero. Omit the stroke instead.
+  if (borderWidth <= 0 || explicit.type === "none") return { type: "none" };
   const color = colorParts(explicit.color ?? style.borderColor ?? object.borderColor ?? object.color ?? "64748B", "64748B");
   const transparency = explicit.transparency ?? style.borderTransparency ?? color.transparency;
   return {
     color: color.hex,
     transparency: percentage(transparency),
-    width: borderWidth <= 0 ? 0 : Math.max(0.1, borderWidth),
+    width: Math.max(0.1, borderWidth),
     ...(explicit.dashType || style.dashType || object.dashType || style.dash ? { dashType: explicit.dashType ?? style.dashType ?? style.dash } : {}),
     ...(explicit.beginArrowType || object.beginArrowType ? { beginArrowType: explicit.beginArrowType ?? object.beginArrowType } : {}),
     ...(explicit.endArrowType || object.endArrowType ? { endArrowType: explicit.endArrowType ?? object.endArrowType } : {})
@@ -380,21 +382,6 @@ function applyTransform(options, object) {
   if (object.flipH) options.flipH = true;
   if (object.flipV) options.flipV = true;
   return options;
-}
-
-function normalizeLine(target) {
-  const x = Number(target.x);
-  const y = Number(target.y);
-  const w = Number(target.w);
-  const h = Number(target.h);
-  return {
-    x: w < 0 ? x + w : x,
-    y: h < 0 ? y + h : y,
-    w: Math.abs(w),
-    h: Math.abs(h),
-    ...(w < 0 ? { flipH: true } : {}),
-    ...(h < 0 ? { flipV: true } : {})
-  };
 }
 
 function safeAssetPath(packageRoot, asset) {
@@ -546,7 +533,17 @@ function addObject(slide, object, size, packageRoot, context = {}) {
   if (object.type === "shape") {
     const shape = shapeName(object);
     const fill = shapeFill(object);
-    const line = shapeLine(object);
+    const line = shapeLine(object, size);
+    // Pixel bounds include the entire outline. DrawingML centers each stroke.
+    if (object.fill === false && object.borderWidthPx > 0 && line.width > 0) {
+      const width = line.width / 72;
+      if (Math.min(target.w, target.h) > width) {
+        target.x += width / 2;
+        target.y += width / 2;
+        target.w -= width;
+        target.h -= width;
+      }
+    }
     const options = applyTransform({
       ...target,
       objectName: object.id,
@@ -582,23 +579,30 @@ function addObject(slide, object, size, packageRoot, context = {}) {
       fill: object.filled === false
         ? { color: "FFFFFF", transparency: 100, type: "none" }
         : { color: hex(object.color, "172033"), transparency: percentage(object.transparency ?? 0) },
-      line: shapeLine({ ...object, fill: object.filled !== false })
+      line: shapeLine({ ...object, fill: object.filled !== false }, size)
     }, object));
     return "shape";
   }
   if (isConnector) {
-    const source = objectBox(object);
-    const normalized = normalizeLine(target);
     const shape = object.route === "orthogonal" || object.connector?.route === "orthogonal" ? "bentConnector3" : "line";
-    slide.addShape(shape, applyTransform({
-      ...normalized,
-      objectName: object.id,
-      line: shapeLine({ ...object, fill: false })
-    }, object));
-    // Keep the old pixel-box orientation behavior for tiny horizontal/vertical connectors.
-    if (normalized.w === 0 && normalized.h === 0 && (Number(source.w) || Number(source.h))) {
+    // A detected separator is an ink rectangle, not a diagonal segment.
+    if (shape === "line" && object.widthPx > 0) {
+      if (object.direction === "horizontal") {
+        target.y += target.h / 2;
+        target.h = 0;
+      } else if (object.direction === "vertical") {
+        target.x += target.w / 2;
+        target.w = 0;
+      }
+    }
+    if (!target.w && !target.h) {
       throw Object.assign(new Error(`${object.id} connector has zero length`), { code: "E_CONTRACT" });
     }
+    slide.addShape(shape, applyTransform({
+      ...target,
+      objectName: object.id,
+      line: shapeLine({ ...object, fill: false }, size)
+    }, object));
     return "connector";
   }
   if (object.type === "text") {

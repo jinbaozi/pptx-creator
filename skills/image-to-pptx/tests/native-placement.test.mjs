@@ -6,9 +6,21 @@ import { join } from "node:path";
 import JSZip from "jszip";
 import { renderPptx } from "../scripts/render_pptx.mjs";
 
-test("native OCR placement accounts for ink bearings and preserves explicit lines", async (t) => {
+async function renderSlide(t, objects) {
   const dir = await mkdtemp(join(tmpdir(), "image-ink-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
+  const input = join(dir, "analysis.json"), out = join(dir, "deck.pptx");
+  await writeFile(input, JSON.stringify({
+    version: "1.0.0", kind: "image-reconstruction-analysis",
+    deck: { size: { widthPx: 960, heightPx: 540, widthIn: 10, heightIn: 5.625 } },
+    slides: [{ id: "page", objects, reconstructionPlan: { selectedObjectRefs: objects.map(o => o.id) } }]
+  }));
+  await renderPptx(input, out);
+  const zip = await JSZip.loadAsync(await readFile(out));
+  return zip.file("ppt/slides/slide1.xml").async("string");
+}
+
+test("native OCR placement accounts for ink bearings and preserves explicit lines", async (t) => {
   function line(id, x, align = "left", lines = ["Data"]) {
     const renderBox = { x, y: 40, w: 120, h: 60 };
     return { id, type: "text", text: lines.join(" "), pixelBox: renderBox, renderBox,
@@ -24,15 +36,7 @@ test("native OCR placement accounts for ink bearings and preserves explicit line
   gaps.style.charSpacingPt = 0.5;
   gaps.metadata.wordSpacingPt = 4.25;
   objects.push(pair, gaps);
-  const input = join(dir, "analysis.json"), out = join(dir, "deck.pptx");
-  await writeFile(input, JSON.stringify({
-    version: "1.0.0", kind: "image-reconstruction-analysis",
-    deck: { size: { widthPx: 960, heightPx: 540, widthIn: 10, heightIn: 5.625 } },
-    slides: [{ id: "page", objects, reconstructionPlan: { selectedObjectRefs: objects.map(o => o.id) } }]
-  }));
-  await renderPptx(input, out);
-  const zip = await JSZip.loadAsync(await readFile(out));
-  const xml = await zip.file("ppt/slides/slide1.xml").async("string");
+  const xml = await renderSlide(t, objects);
   const [body, edge, center, multi, pairXml, gapXml] = xml.match(/<p:sp>.*?<\/p:sp>/gs);
   assert.match(body, /<a:bodyPr[^>]*wrap="none"[^>]*anchor="t"/);
   assert.match(body, /<a:lnSpc><a:spcPts val="2250"/);
@@ -48,4 +52,24 @@ test("native OCR placement accounts for ink bearings and preserves explicit line
   assert.deepEqual(gapXml.match(/spc="\d+"/g), ['spc="425"', 'spc="425"']);
   assert.doesNotMatch(multi, /wrap="none"/);
   assert.match(multi, /<a:t>First<\/a:t>.*<a:t>Second<\/a:t>/s);
+});
+
+test("measured outlines sit inside their bounds and separators use centered strokes", async (t) => {
+  const pixelBox = { x: 24, y: 48, w: 120, h: 80 };
+  const xml = await renderSlide(t, [
+    { id: "bar", type: "shape", shape: "rect", pixelBox, fill: true, borderWidthPx: 0 },
+    { id: "outline", type: "shape", shape: "rect", pixelBox, fill: false, borderWidthPx: 2 },
+    { id: "rule", type: "connector", direction: "horizontal", widthPx: 4, pixelBox: { ...pixelBox, h: 4 } },
+    { id: "tick", type: "connector", direction: "vertical", widthPx: 2, pixelBox: { ...pixelBox, w: 2 } },
+    { id: "slope", type: "connector", pixelBox, widthPx: 1 }
+  ]);
+  const [bar, outline, rule, tick, slope] = xml.match(/<p:sp>.*?<\/p:sp>/gs);
+  const geometry = node => [...node.matchAll(/(?:x|y|cx|cy)="(\d+)"/g)].map(m => Number(m[1]) / 9525);
+  assert.doesNotMatch(bar, /<a:ln w=/);
+  assert.deepEqual(geometry(outline), [25, 49, 118, 78]);
+  assert.deepEqual(geometry(rule), [24, 50, 120, 0]);
+  assert.match(rule, /<a:ln w="38100"/);
+  assert.deepEqual(geometry(tick), [25, 48, 0, 80]);
+  assert.match(tick, /<a:ln w="19050"/);
+  assert.deepEqual(geometry(slope), [24, 48, 120, 80]);
 });
