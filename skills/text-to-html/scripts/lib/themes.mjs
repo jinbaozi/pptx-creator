@@ -1,3 +1,5 @@
+import { contrastRatio } from "../core/design-system/contrast.mjs";
+import { freeze as deepFreeze } from "../core/ir/value.mjs";
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, posix, relative, resolve, sep } from "node:path";
@@ -41,12 +43,6 @@ function isRecord(value) {
 
 function clone(value) {
   return structuredClone(value);
-}
-
-function deepFreeze(value) {
-  if (!value || typeof value !== "object" || Object.isFrozen(value)) return value;
-  for (const child of Object.values(value)) deepFreeze(child);
-  return Object.freeze(value);
 }
 
 function sha256(bytes) {
@@ -299,18 +295,6 @@ function validateShadow(value, path) {
       themeFail("E_THEME_TOKEN", `${path} contains an out-of-range color channel`, path);
     }
   }
-}
-
-function relativeLuminance(color) {
-  const channels = [1, 3, 5]
-    .map((offset) => Number.parseInt(color.slice(offset, offset + 2), 16) / 255)
-    .map((value) => (value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4));
-  return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
-}
-
-function contrastRatio(first, second) {
-  const [light, dark] = [relativeLuminance(first), relativeLuminance(second)].sort((left, right) => right - left);
-  return (light + 0.05) / (dark + 0.05);
 }
 
 function validateThemeTokens(value, path) {

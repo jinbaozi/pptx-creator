@@ -1,4 +1,5 @@
 // RFC-only contract probes. No Skill imports this file.
+import { compileDesign, designIds } from "../../../skills/text-to-html/scripts/core/design-system/compile.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -43,26 +44,18 @@ for (const [key, expr] of Object.entries(policy.patterns)) {
   assert(rx.test({parallel:"不仅快而且省", triple:"既快又省还稳", chain:"通过测试实现验收从而发布",
     rhetorical:"你是否曾遇到过", intro:"随着技术的发展", exclamation:"！", footer:"Page 1 of 3"}[key]), key);
 }
-function luminance(hex) {
-  const rgb = hex.slice(1).match(/../g).map(s => parseInt(s, 16) / 255);
-  return sum(rgb.map((c, i) => [0.2126, 0.7152, 0.0722][i] *
-    (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)));
-}
-const { roles, themes } = load("themes.json");
-const contrast = [];
-for (const [key, theme] of Object.entries(themes)) {
-  assert.equal(theme.palette.length, roles.length);
-  assert([12, 24].includes(theme.columns));
-  const L = theme.palette.map(luminance);
-  for (const bg of L.slice(0, 2)) for (const fg of L.slice(2)) {
-    const ratio = (Math.max(fg, bg) + .05) / (Math.min(fg, bg) + .05);
-    assert(ratio >= 4.5, key);
-    contrast.push(ratio);
-  }
-}
+const contrast = designIds.flatMap(id => compileDesign(id).contrast);
+assert.equal(contrast.length, 70);
+assert(Math.min(...contrast) >= 4.5);
 
 const examples = ["text", "html", "image"].map(k => load("examples/" + k + ".json"));
 for (const doc of examples) check(doc);
+for (const id of designIds) {
+  const { canvas, theme } = compileDesign(id);
+  const draft = structuredClone(examples[0]);
+  draft.slides[0].background[0].color.token = "background";
+  check({ ...draft, canvas, theme });
+}
 const negatives = [
   [0, "schema", d => d.meta.writing_style = "other"],
   [0, "schema", d => d.canvas.grid.columns = 16],

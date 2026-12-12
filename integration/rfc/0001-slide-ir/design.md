@@ -1,6 +1,6 @@
 # 设计系统与文案约束
 
-[返回 RFC](README.md) · [主题参数](themes.json) · [文案规则](writing-policy.json)
+[返回 RFC](README.md) · [主题参数](../../../skills/text-to-html/scripts/core/design-system/themes.json) · [文案规则](writing-policy.json)
 
 阶段一抽检 12 页，全部含页首小字、来源栏与页码，10 页显示内部版式名，3 页含禁词。以下规则用于创作与改写。对用户要求忠实复刻的 HTML、截图、引文和原生图表，先保全原文与数据，另报文风问题。
 
