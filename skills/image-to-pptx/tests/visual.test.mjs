@@ -10,7 +10,7 @@ import { validateOutput } from "../scripts/validate_output.mjs";
 const enabled = process.env.IMAGE_TO_PPTX_VISUAL === "1";
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
 
-test("replica-golden calibration clears the unchanged 0.90 bbox IoU gate", { skip: !enabled, timeout: 180_000 }, async () => {
+test("replica-golden passes on the first render and confines every bitmap to the photo", { skip: !enabled, timeout: 180_000 }, async () => {
   const output = await mkdtemp(join(tmpdir(), "image-to-pptx-golden-test-"));
   const result = await build({
     output,
@@ -25,10 +25,27 @@ test("replica-golden calibration clears the unchanged 0.90 bbox IoU gate", { ski
   assert.equal(qa.status, "passed");
   assert.ok(qa.visual.aggregate.bboxIou >= 0.90);
   assert.ok(qa.visual.aggregate.ssim >= 0.94);
-  assert.ok(qa.attemptsUsed > 0 && qa.attemptsUsed <= 3);
+  assert.equal(qa.attemptsUsed, 0);
+  assert.equal(qa.visual.aggregate.ocrCer, 0);
+  assert.equal(qa.visual.aggregate.nativeHighConfidenceTextRecall, 1);
+  assert.equal(qa.repairHistory.length, 1);
   assert.equal(qa.editability.level, 4);
   assert.equal(qa.editability.wholeSlideRasterCount, 0);
-  assert.equal(qa.degradations.length, 1);
+  // The editable ellipse separates two image masks. The uncertain OCR
+  // fragment stays explicitly labelled inside the same photograph.
+  const scene = JSON.parse(await readFile(join(output, "analysis.json"), "utf8")).slides[0];
+  const fragments = scene.objects.filter(o => o.type === "image");
+  assert.deepEqual(qa.degradations.map(d => d.componentId), fragments.map(o => o.id));
+  assert.deepEqual(fragments.map(o => o.reason), [
+    "claimed-pixel-residual", "claimed-pixel-residual", "low-confidence-ocr"
+  ]);
+  const photo = { x: 780, y: 200, w: 436, h: 230 };
+  assert.deepEqual(fragments[0].pixelBox, photo);
+  for (const { pixelBox: b } of fragments) {
+    assert.ok(b.x >= photo.x && b.y >= photo.y && b.x + b.w <= photo.x + photo.w && b.y + b.h <= photo.y + photo.h);
+  }
+  assert.ok(scene.objects.some(o => o.type === "shape" && o.shape === "ellipse"));
+  assert.ok(qa.editability.nativeObjectCount >= 17);
   assert.equal((await validateOutput(output)).deliveryStatus, "passed");
   const qaPath = result.qaReport;
   const originalQa = await readFile(qaPath, "utf8");
@@ -70,4 +87,41 @@ test("two ordered images become one two-slide native-first PPTX", { skip: !enabl
   const validated = await validateOutput(output);
   assert.equal(validated.slideCount, 2);
   assert.equal(validated.protocol.version, "1.0.0");
+  const path = join(output, "slide-ir.json");
+  const source = await readFile(path, "utf8");
+  const snapshot = JSON.parse(source);
+  assert.equal(snapshot.slides.length, 2);
+  assert.equal(snapshot.meta.revision, qa.attemptsUsed);
+  snapshot.meta.title += " (changed)";
+  await writeFile(path, JSON.stringify(snapshot));
+  try {
+    await assert.rejects(validateOutput(output), error => error.code === "E_CONTRACT");
+  } finally {
+    await writeFile(path, source);
+  }
+});
+
+test("a displaced title requires a real measured repair with a complete parent chain", { skip: !enabled, timeout: 240_000 }, async () => {
+  const output = await mkdtemp(join(tmpdir(), "image-to-pptx-repair-test-"));
+  const { execFile } = await import("node:child_process");
+  const { promisify } = await import("node:util");
+  await promisify(execFile)(process.execPath, [
+    "scripts/image-to-pptx.mjs", "build", "--output", output, "examples/minimal/input.png"
+  ], {
+    cwd: root,
+    env: { ...process.env, IMAGE_TO_PPTX_PYTHON: join(root, "tests", "fixtures", "shift_first_title.py") }
+  });
+  const load = async name => JSON.parse(await readFile(join(output, name), "utf8"));
+  const qa = await load("qa-report.json");
+  const first = await load("reports/attempt-0/visual-report.json");
+  assert.ok(first.aggregate.bboxIou < 0.90);
+  assert.equal(qa.status, "passed");
+  assert.ok(qa.attemptsUsed > 0 && qa.attemptsUsed <= 3);
+  assert.ok(qa.visual.aggregate.bboxIou >= 0.90);
+  assert.ok(qa.visual.aggregate.ssim >= 0.94);
+  assert.equal(qa.repairHistory.length, qa.attemptsUsed + 1);
+  const selected = await load("slide-ir.json");
+  assert.match(selected.meta.parentSha256, /^[a-f0-9]{64}$/);
+  assert.equal(selected.meta.revision, qa.attemptsUsed);
+  assert.equal((await validateOutput(output)).deliveryStatus, "passed");
 });
