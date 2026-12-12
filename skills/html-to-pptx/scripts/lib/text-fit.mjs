@@ -54,6 +54,40 @@ function resolvedFont(element, tokens) {
   };
 }
 
+// Chromium collapses whitespace across inline elements. Keep those gaps
+// even if the collected runs omitted a whitespace-only DOM node.
+function alignInlineWhitespace(owner) {
+  if (!owner.runs?.length || !owner.text || owner.style?.preserveWhitespace) return;
+  const text = owner.text;
+  const raw = owner.runs.map(run => run.text ?? run).join("");
+  if (raw === text || raw.replace(/\s/g, "") !== text.replace(/\s/g, "")) return;
+  let cursor = 0;
+  const aligned = [];
+  for (const item of owner.runs) {
+    const run = typeof item === "string" ? { text: item } : item;
+    let value = "";
+    for (const ch of run.text) {
+      if (ch === "\n") {
+        value += ch;
+        if (/\s/.test(text[cursor])) cursor++;
+      } else if (ch === text[cursor]) {
+        value += ch;
+        cursor++;
+      } else if (!/\s/.test(ch)) {
+        const end = text.indexOf(ch, cursor) + ch.length;
+        const gap = text.slice(cursor, end - ch.length);
+        if (!value && gap) aligned.push({ text: gap });
+        else value += gap;
+        value += ch;
+        cursor = end;
+      }
+    }
+    if (value) aligned.push({ ...run, text: value });
+  }
+  owner.runs = aligned;
+  owner.text = aligned.map(run => run.text).join("");
+}
+
 export function materializeTextFonts(manifest, designTokens = {}, fontCatalog = {}) {
   const next = structuredClone(manifest);
   const substitutions = [];
@@ -150,6 +184,7 @@ export function materializeTextFonts(manifest, designTokens = {}, fontCatalog = 
       const context = { slideId: slide.id, elementId: element.id };
       if (element.type === "text") {
         element.style = { ...(element.style ?? {}) };
+        alignInlineWhitespace(element);
         materializeTextOwner(element, typography, inheritedFamily, context, "run");
       } else if (element.type === "table") {
         for (const [sectionIndex, section] of (element.sections ?? []).entries()) {
@@ -209,6 +244,55 @@ function marginPoints(value) {
   }
   const all = Number.isFinite(Number(value)) ? Number(value) : DEFAULT_MARGIN_PT;
   return { top: all, right: all, bottom: all, left: all };
+}
+
+export function forcedLineBreakOffsets(element) {
+  const explicit = Array.isArray(element?.lineBreakOffsets)
+    ? element.lineBreakOffsets.map(Number).filter((value) => Number.isInteger(value) && value > 0)
+    : [];
+  if (explicit.length > 0) return [...new Set(explicit)].sort((a, b) => a - b);
+  const lines = Array.isArray(element?.renderedLines) ? element.renderedLines : [];
+  if (lines.length < 2) return [];
+  const offsets = [];
+  let offset = 0;
+  for (let index = 0; index < lines.length - 1; index += 1) {
+    offset += String(lines[index] ?? "").length;
+    offsets.push(offset);
+  }
+  return offsets;
+}
+
+// Use source UTF-16 offsets throughout. A DOM <br> and a measured wrap at
+// the same offset produce a single paragraph boundary, including across runs.
+export function measuredTextLines(element) {
+  const runs = element.runs?.length ? element.runs : [element.text ?? ""];
+  const breaks = new Set(forcedLineBreakOffsets(element));
+  const preserve = element.style?.preserveWhitespace ||
+    ["pre", "pre-wrap", "break-spaces"].includes(element.style?.whiteSpace);
+  const lines = [[]];
+  let offset = 0;
+  for (const item of runs) {
+    const run = typeof item === "string" ? null : item;
+    const text = String(run ? run.text ?? "" : item);
+    let start = 0;
+    const append = end => {
+      if (end > start) lines.at(-1).push({ run, text: text.slice(start, end) });
+    };
+    for (let i = 0; i < text.length; i++) {
+      if (text[i] !== "\n" && !breaks.has(offset + i)) continue;
+      append(i);
+      lines.push([]);
+      start = i + Number(text[i] === "\n" || (!preserve && text[i] === " "));
+    }
+    append(text.length);
+    offset += text.length;
+  }
+  return lines.map(line => line.length ? line : [{ run: null, text: "" }]);
+}
+
+export function materializeLineBreaks(text, element) {
+  return measuredTextLines({ ...element, text, runs: null })
+    .map(line => line.map(piece => piece.text).join("")).join("\n");
 }
 
 function segmentsForLine(line) {

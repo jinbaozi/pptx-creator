@@ -2062,7 +2062,7 @@ function replicaTextElement(id, measurement, options = {}) {
       lineHeight,
       ...(explicitScale && lineHeight ? { pptxLineHeight: Number((lineHeight * scale).toFixed(4)) } : {}),
       ...(!explicitScale && Number.isFinite(semantics.firstBaselinePt) && semantics.firstBaselinePt > 0
-        && (measurement.renderedLineCount ?? 1) === 1 ? { firstBaselinePt: semantics.firstBaselinePt } : {}),
+        && ((measurement.renderedLineCount ?? 1) === 1 || measurement.lineBreakOffsets?.length) ? { firstBaselinePt: semantics.firstBaselinePt } : {}),
       ...(measured ? { lineHeightPt: style.lineHeight * (explicitScale ? scale : 1) } : {}),
       ...(style.lineHeightNormal && !explicitScale ? { lineHeightNormal: true } : {}),
       firstLineIndent: replicaTextIndent(style),

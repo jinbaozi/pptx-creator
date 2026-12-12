@@ -4,6 +4,7 @@ import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import JSZip from "jszip";
 import pptxgen from "pptxgenjs";
+import { measuredTextLines } from "./lib/text-fit.mjs";
 import { parseDesignFile } from "./parse-design-md.mjs";
 import { expandChartElement, nativeChartSpec } from "./lib/chart-renderer.mjs";
 import { expandDiagramElement } from "./lib/diagram-compiler.mjs";
@@ -66,10 +67,7 @@ function textOptions(element, design, language) {
   const typography = style.typography ?? {};
   const fontWeight = style.fontWeight ?? typography.fontWeight ?? 400;
   const fontSize = style.fontSize ?? typography.fontSize ?? design.tokens.typography.body.fontSize;
-  // The LibreOffice drawing renderer reserves 0.2 em below an exact first line.
-  // Compensate only a measured single line. Wrapped text keeps its measured pitch.
-  const lineSpacing = style.firstBaselinePt > 0 && !element.text?.includes("\n")
-    ? style.firstBaselinePt + fontSize * 0.2 : style.lineHeightPt;
+  const lineSpacing = style.lineHeightPt;
   const options = {
     fontFace: primaryFontFamily(style.fontFamily ?? typography.fontFamily ?? design.tokens.typography.body.fontFamily, "Arial", element.text),
     fontSize,
@@ -96,42 +94,7 @@ function textOptions(element, design, language) {
   return options;
 }
 
-export function forcedLineBreakOffsets(element) {
-  const explicit = Array.isArray(element?.lineBreakOffsets)
-    ? element.lineBreakOffsets.map(Number).filter((value) => Number.isInteger(value) && value > 0)
-    : [];
-  if (explicit.length > 0) return [...new Set(explicit)].sort((a, b) => a - b);
-  const lines = Array.isArray(element?.renderedLines) ? element.renderedLines : [];
-  if (lines.length < 2) return [];
-  const offsets = [];
-  let offset = 0;
-  for (let index = 0; index < lines.length - 1; index += 1) {
-    offset += String(lines[index] ?? "").length;
-    offsets.push(offset);
-  }
-  return offsets;
-}
-
-export function materializeLineBreaks(text, element) {
-  const source = String(text ?? "");
-  const offsets = forcedLineBreakOffsets(element).filter((offset) => offset < source.length);
-  const preserveWhitespace = Boolean(element?.style?.preserveWhitespace)
-    || ["pre", "pre-wrap", "break-spaces"].includes(String(element?.style?.whiteSpace ?? "").toLowerCase());
-  if (offsets.length === 0) return source;
-  let cursor = 0;
-  let output = "";
-  for (const offset of offsets) {
-    if (offset <= cursor) continue;
-    output += source.slice(cursor, offset);
-    if (source[offset] === "\n") cursor = offset;
-    else {
-      output += "\n";
-      cursor = offset;
-      if (!preserveWhitespace && source[cursor] === " ") cursor += 1;
-    }
-  }
-  return output + source.slice(cursor);
-}
+export { forcedLineBreakOffsets, materializeLineBreaks } from "./lib/text-fit.mjs";
 
 function bulletOptions(bullet) {
   if (!bullet) return null;
@@ -275,31 +238,29 @@ function richRunOptions(run, design, language, fallbackText = "") {
   return options;
 }
 
-function richTextRuns(element, design, language) {
-  if (!Array.isArray(element?.runs) || element.runs.length === 0) return null;
-  const offsets = new Set(forcedLineBreakOffsets(element));
-  const preserveWhitespace = Boolean(element?.style?.preserveWhitespace)
-    || ["pre", "pre-wrap", "break-spaces"].includes(String(element?.style?.whiteSpace ?? "").toLowerCase());
-  let sourceOffset = 0;
-  const result = [];
-  for (const run of element.runs) {
-      const text = typeof run === "string" ? run : String(run?.text ?? "");
-      if (!text) continue;
-      const options = richRunOptions(run, design, language, text);
-      let cursor = offsets.has(sourceOffset) && !preserveWhitespace && text[0] === " " ? 1 : 0;
-      for (let index = 1; index <= text.length; index += 1) {
-        if (!offsets.has(sourceOffset + index)) continue;
-        if (index > cursor) result.push({
-          text: text.slice(cursor, index),
-          options: { ...options, ...(text[index] === "\n" ? {} : { breakLine: true }) }
-        });
-        cursor = index;
-        if (!preserveWhitespace && text[cursor] === " ") cursor += 1;
-      }
-      if (cursor < text.length) result.push({ text: text.slice(cursor), options });
-      sourceOffset += text.length;
+function richTextRuns(element, design, language, opts) {
+  const lines = measuredTextLines(element);
+  // An exact Office first line reserves 0.2 em below its baseline.
+  // Keep the CSS pitch on all subsequent measured lines.
+  const baseline = element.style?.firstBaselinePt;
+  const firstPitch = baseline > 0 ? baseline + opts.fontSize * 0.2 : null;
+  if (!element.runs?.length && lines.length === 1) {
+    if (firstPitch) opts.lineSpacing = firstPitch;
+    return lines[0][0].text;
   }
-  return result.length > 0 ? result : null;
+  // PptxGenJS inherits truthy flags over a run's explicit false. Resolve
+  // these properties per run and keep the parent neutral.
+  const { bold, italic } = opts;
+  opts.bold = opts.italic = false;
+  return lines.flatMap((line, i) => line.map(({ run, text }, j) => ({
+    text,
+    options: {
+      bold, italic,
+      ...(run ? richRunOptions(run, design, language, text) : {}),
+      ...(i === 0 && firstPitch ? { lineSpacing: firstPitch } : {}),
+      breakLine: j === line.length - 1 && i < lines.length - 1
+    }
+  })));
 }
 
 function addText(slide, element, design, language) {
@@ -313,7 +274,7 @@ function addText(slide, element, design, language) {
   if (element.id) opts.objectName = element.id;
   const hyperlink = hyperlinkOptions(element);
   if (hyperlink) opts.hyperlink = hyperlink;
-  slide.addText(richTextRuns(element, design, language) ?? materializeLineBreaks(element.text ?? "", element), opts);
+  slide.addText(richTextRuns(element, design, language, opts), opts);
 }
 
 function addShape(slide, element, design) {
