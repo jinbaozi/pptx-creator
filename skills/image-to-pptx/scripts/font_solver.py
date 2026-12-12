@@ -17,6 +17,7 @@ import statistics
 import subprocess
 import copy
 from collections import Counter, defaultdict
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -60,12 +61,24 @@ TIER_ORDER = [
 ]
 
 
-def _digest(path: Path) -> str:
+def _file_version(path: Path):
+    stat = path.stat()
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+@lru_cache(maxsize=128)
+def _font_digest(path: Path, version: tuple[int, ...]) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as stream:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(chunk)
+    if _file_version(path) != version:
+        raise RuntimeError(f"font changed during hashing: {path}")
     return digest.hexdigest()
+
+
+def _digest(path: Path) -> str:
+    return _font_digest(path, _file_version(path))
 
 
 def _stable_text(value: Any) -> str:
@@ -275,44 +288,20 @@ def discover_font_inventory(required_texts: Iterable[str] = (), preferred_famili
         raise RuntimeError("reviewed fonts exceed the six-family cap")
     required_texts = tuple(required_texts)
     required_codes = {ord(c) for text in (required_texts or ("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789",)) for c in text if ord(c) >= 0x20}
-    cache_key = repr((fontconfig["command"], [(str(p), i, p.stat().st_mtime_ns, p.stat().st_size) for p, i, *_ in paths], sorted(required_codes), preferred_families))
+    cache_key = repr((fontconfig["command"], [(str(p), i, _file_version(p)) for p, i, *_ in paths], sorted(required_codes), preferred_families))
     if cache_key in _INVENTORY_BASE_CACHE:
         inventory = copy.deepcopy(_INVENTORY_BASE_CACHE[cache_key])
         refresh_font_inventory(inventory, required_texts)
         return inventory
     metadata: list[tuple[Path, dict[str, Any], str]] = []
-    file_digests = {}
     for path, face_index, family, subfamily, weight, charset in paths:
         # Fontconfig already exposes family/style/weight/charset metadata.  Use
         # that cheap deterministic index to select the six families first;
         # parsing every CJK TTC through fontTools makes cold-start analysis
         # needlessly expensive.  The selected family representatives are then
         # parsed with fontTools below for strict runtime provenance.
-        if path not in file_digests: file_digests[path] = _digest(path)
-        digest = file_digests[path]
-        record = {
-            "faceId": f"face-{digest[:16]}-{face_index}",
-            "family": family,
-            "selectionFamily": family,
-            "actualFamily": None,
-            "subfamily": subfamily,
-            "pathEvidence": str(path),
-            "pathDigest": digest,
-            "faceIndex": face_index,
-            "runtimeIdentity": f"{family}|{subfamily}|{digest}|{face_index}",
-            "weight": weight,
-            # Fontconfig weight is only a selection hint.  Do not present it
-            # as an OS/2 truth value until this face is parsed lazily by
-            # fontTools.
-            "os2WeightClass": None,
-            "weightSource": "fontconfig",
-            "glyphCount": 0,
-            "coverage": _charset_flags(charset),
-            "requiredGlyphCount": 0,
-            "missingGlyphCount": 0,
-            "requiredGlyphs": [],
-            "missingGlyphs": [],
-        }
+        record = {"family": family, "faceIndex": face_index, "coverage": _charset_flags(charset),
+                  "subfamily": subfamily, "weight": weight}
         metadata.append((path, record, charset))
     if not metadata:
         raise RuntimeError("no parseable local font faces")
@@ -349,29 +338,37 @@ def discover_font_inventory(required_texts: Iterable[str] = (), preferred_famili
     for path, metadata_record, metadata_charset in metadata:
         if metadata_record["family"] not in candidates:
             continue
-        if (path, metadata_record["faceIndex"]) in representative_paths.values():
-            parsed = _face_record(path, parse_fonttools=True, face_index=metadata_record["faceIndex"])
-            if parsed is None:
-                parsed = (metadata_record, _parse_charset(metadata_charset))
+        index = metadata_record["faceIndex"]
+        parsed = _face_record(path, face_index=index) if (path, index) in representative_paths.values() else None
+        if parsed is not None:
             record, cmap = parsed
         else:
             cmap = _parse_charset(metadata_charset)
-            record = metadata_record
+            digest = _digest(path)
+            family, subfamily = metadata_record["family"], metadata_record["subfamily"]
+            # Fontconfig weight is only a hint until the selected face is
+            # verified by fontTools. Hash files only for retained families.
+            record = {
+                **metadata_record,
+                "faceId": f"face-{digest[:16]}-{index}",
+                "actualFamily": None,
+                "pathEvidence": str(path),
+                "pathDigest": digest,
+                "runtimeIdentity": f"{family}|{subfamily}|{digest}|{index}",
+                "os2WeightClass": None, "weightSource": "fontconfig", "glyphCount": 0,
+                "requiredGlyphCount": 0, "missingGlyphCount": 0,
+                "requiredGlyphs": [], "missingGlyphs": [],
+            }
         # Keep selection alias and parsed typographic family separately.  The
         # alias remains the candidate-family key; ``family`` is actual truth
         # once fontTools has parsed this face.
         record["selectionFamily"] = metadata_record["family"]
         record.setdefault("actualFamily", record.get("family"))
-        if record["selectionFamily"] not in candidates:
-            continue
         faces.append(record)
         coverage[record["faceId"]] = cmap
     if not faces:
         raise RuntimeError("no parseable candidate font faces")
     faces.sort(key=lambda item: (item["selectionFamily"].casefold(), item["weight"], item["faceId"]))
-    selected_faces = [face for face in faces if face["selectionFamily"] in candidates]
-    selected_ids = {face["faceId"] for face in selected_faces}
-    coverage = {face_id: cmap for face_id, cmap in coverage.items() if face_id in selected_ids}
     inventory = {
         "version": INVENTORY_VERSION,
         "kind": "offline-font-inventory",
@@ -387,7 +384,7 @@ def discover_font_inventory(required_texts: Iterable[str] = (), preferred_famili
         },
         "candidateFamilies": candidates,
         "selectionEvidence": {"primary":"required-glyph-coverage","stylePrior":"fontconfig-generic-family-preferences","genericFamilies":preferences,"fileMultiplicityUsed":False,"reviewedFamilies":list(preferred_families)},
-        "faces": selected_faces,
+        "faces": faces,
         "requiredGlyphs": [],
         "requiredGlyphCount": 0,
         "coverageSummary": {"latin": 0, "han": 0, "digits": 0},
@@ -447,6 +444,8 @@ def _ensure_face_truth(inventory: dict[str, Any], face: dict[str, Any]) -> tuple
     if not path.is_file():
         raise RuntimeError(f"selected font face is unavailable: {path}")
     digest = _digest(path)
+    if face.get("pathDigest") != digest:
+        raise RuntimeError(f"selected font file differs from recorded digest: {path}")
     face_index = int(face.get("faceIndex", 0))
     cache_key = f"{path}\0{digest}\0{face_index}"
     cached = _FACE_TRUTH_CACHE.get(cache_key)
@@ -476,6 +475,7 @@ def _ensure_face_truth(inventory: dict[str, Any], face: dict[str, Any]) -> tuple
             "postscriptName": postscript_name,
             "weight": weight,
             "cmap": cmap,
+            "coverage": _coverage(cmap),
             "digest": digest,
         }
         _FACE_TRUTH_CACHE[cache_key] = cached
@@ -491,7 +491,7 @@ def _ensure_face_truth(inventory: dict[str, Any], face: dict[str, Any]) -> tuple
     face["os2WeightClass"] = cached["weight"]
     face["weightSource"] = "OS/2"
     face["glyphCount"] = len(cached["cmap"])
-    face["coverage"] = _coverage(cached["cmap"])
+    face["coverage"] = cached["coverage"].copy()
     inventory.setdefault("_coverage", {})[face["faceId"]] = set(cached["cmap"])
     return face, set(cached["cmap"])
 
@@ -630,9 +630,8 @@ def _target_mask(image: Image.Image, box: dict[str, Any], foreground: str = "") 
 
 
 def _target_ink_metrics(mask: Image.Image) -> dict[str, float]:
-    pixels = list(mask.getdata())
     area = max(1, mask.width * mask.height)
-    ink = sum(1 for value in pixels if value >= 96)
+    ink = sum(mask.histogram()[96:])
     bbox = mask.getbbox() or (0, 0, 1, 1)
     bbox_area = max(1, (bbox[2] - bbox[0]) * (bbox[3] - bbox[1]))
     return {
@@ -829,8 +828,11 @@ def _ink_trials(inventory, families, text, weights, bbox, target_width, complex_
     from_height = min(96, max(8, round(48 * height / max(1, glyphs[3] - glyphs[1]))))
     # Padded OCR boxes include ascender/descender whitespace. Match the ink
     # itself and allow for collapsed spaces between words in the OCR string.
-    px = min(range(max(8, from_height - 3), min(96, from_height + 3) + 1),
-             key=lambda n: (abs(sample.font_variant(size=n).getmask(line).size[1] - height), abs(n - size_px)))
+    def fit(n):
+        _, top, _, bottom = sample.font_variant(size=n).getbbox(line)
+        return abs(bottom - top - height), abs(n - size_px)
+
+    px = min(range(max(8, from_height - 3), min(96, from_height + 3) + 1), key=fit)
     natural = sample.font_variant(size=px).getlength(line)
     tracking = max(-0.75, min(1.5, (width - natural) / max(1, len(line) - 1) / PT_TO_PX))
     tracking = round(tracking, 3) if abs(tracking) > 0.15 else 0

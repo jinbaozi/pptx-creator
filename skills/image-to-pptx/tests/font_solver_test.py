@@ -25,6 +25,22 @@ import font_solver  # noqa: E402
 
 
 class FontSolverTest(unittest.TestCase):
+    def test_digest_cache_invalidates_on_same_size_file_replacement(self):
+        from os import utime
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as folder:
+            font = Path(folder) / "same-name.ttf"
+            font.write_bytes(b"old")
+            mtime = font.stat().st_mtime_ns
+            before = font_solver._digest(font)
+            updated = font.with_suffix(".replacement")
+            updated.write_bytes(b"new")
+            utime(updated, ns=(mtime, mtime))
+            updated.replace(font)
+            self.assertNotEqual(font_solver._digest(font), before)
+            with self.assertRaisesRegex(RuntimeError, "recorded digest"):
+                font_solver._ensure_face_truth({}, {"pathEvidence": str(font), "pathDigest": before})
+
     def test_inventory_is_offline_stable_and_capped(self):
         first = serializable_inventory(discover_font_inventory(["Title 42 汉"]))
         second = serializable_inventory(discover_font_inventory(["Title 42 汉"]))
