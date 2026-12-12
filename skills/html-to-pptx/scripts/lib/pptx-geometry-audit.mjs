@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { dirname, relative, resolve } from "node:path";
 import JSZip from "jszip";
 import { preflightLayout } from "./check-layout-safety.mjs";
@@ -480,10 +480,4 @@ export async function auditPptxGeometry(pptxPath, manifest, options = {}) {
       blocked: criticalCount > 0
     }
   };
-}
-
-export async function writePptxGeometryReport(pptxPath, manifest, outputPath, options = {}) {
-  const report = await auditPptxGeometry(pptxPath, manifest, { ...options, baseDir: options.baseDir ?? dirname(resolve(outputPath)) });
-  await writeFile(resolve(outputPath), `${JSON.stringify(report, null, 2)}\n`, "utf8");
-  return report;
 }

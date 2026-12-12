@@ -967,10 +967,6 @@ function parseCssBackgroundImageUrl(value) {
   }
 }
 
-function replicaBackgroundImageSizing(style, box) {
-  return replicaBackgroundImageSizingForSrc(null, style, box);
-}
-
 function localImageDimensions(src) {
   if (!src || /^https?:\/\//i.test(src)) return null;
   try {

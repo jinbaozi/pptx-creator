@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import JSZip from "jszip";
 import { materializeLineBreaks } from "../render-pptx.mjs";
@@ -580,10 +580,4 @@ export async function auditStructureFidelity({ manifest, manifestPath, pptxPath 
       blocked: criticalCount > 0
     }
   };
-}
-
-export async function writeStructureFidelityReport(options, outputPath) {
-  const report = await auditStructureFidelity(options);
-  await writeFile(resolve(outputPath), `${JSON.stringify(report, null, 2)}\n`, "utf8");
-  return report;
 }

@@ -159,10 +159,6 @@ function overlapAllowed(a, b) {
   return allowA.includes(b?.id) || allowB.includes(a?.id);
 }
 
-function clamp(value, min, max) {
-  return Math.max(min, Math.min(max, value));
-}
-
 function hexToRgb(hex) {
   if (typeof hex !== "string") return null;
   const trimmed = hex.trim().replace(/^#/, "");

@@ -5,15 +5,6 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 
-async function commandWorks(command, args = ["--version"]) {
-  try {
-    await execFileAsync(command, args, { timeout: 5000 });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 async function pythonVersion(command) {
   const args = command === "py" ? ["-3", "--version"] : ["--version"];
   try {

@@ -77,11 +77,6 @@ function chartChildId(parent, semanticPath) {
   return `${parent.id}__chart__${semanticPath}`;
 }
 
-function clamp(value, min, max) {
-  if (Number.isNaN(value)) return min;
-  return Math.max(min, Math.min(max, value));
-}
-
 function numericSeries(series) {
   if (!series || typeof series !== "object") return {};
   return Object.fromEntries(

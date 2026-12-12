@@ -25,22 +25,6 @@ function loadFromRoot(layoutType, archetypeRoot) {
   };
 }
 
-export function loadArchetype(layoutType, archetypeRoot = "layout-archetypes") {
-  const loaded = loadFromRoot(layoutType, archetypeRoot);
-  if (!loaded) {
-    throw new Error(`Unknown layout archetype: ${layoutType}`);
-  }
-  return loaded;
-}
-
-/**
- * Dual-root lookup. Tries `slide-archetypes/<name>` first (the new
- * content-pattern catalog), then falls back to `layout-archetypes/<name>`
- * (the original layout-archetype catalog). Throws only if neither root
- * resolves the name. Used by the HTML adapter to honor the
- * `data-archetype` attribute on a slide section without forcing callers
- * to know which catalog the archetype lives in.
- */
 export function loadFromBothRoots(layoutType) {
   const slideLoaded = loadFromRoot(layoutType, "slide-archetypes");
   if (slideLoaded) return { ...slideLoaded, root: "slide-archetypes" };

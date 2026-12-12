@@ -177,10 +177,6 @@ export async function withSettledHtmlPage(inputPath, options, callback) {
   }
 }
 
-export async function countConvertibleSlides(page) {
-  return page.evaluate(() => Math.max(1, document.querySelectorAll(".pptx-slide, [data-slide]").length));
-}
-
 // Only batch ordinary, fully painted pages stacked in a single block flow.
 // Visibility-driven decks, overlays and ambiguous stacking stay on the
 // isolated path. A missing index denotes one read over all visible slides.
