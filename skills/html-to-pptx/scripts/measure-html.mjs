@@ -1084,30 +1084,37 @@ export async function measureHtmlFile(inputPath, options = {}) {
 
       const metricsCanvas = document.createElement("canvas").getContext("2d");
       const ascents = new Map();
-      function singleLineBaseline(node, style, rect) {
+      function firstVisibleBaseline(node, style, rect) {
         if (!metricsCanvas || style.transform !== "none" || style.writingMode !== "horizontal-tb"
           || parseFloat(style.paddingTop) || parseFloat(style.borderTopWidth)) return;
-        const child = node.childNodes.length === 1 && node.firstElementChild ? node.firstElementChild : node;
-        if (child.childNodes.length !== 1 || child.firstChild.nodeType !== Node.TEXT_NODE) return;
-        const css = child === node ? style : getComputedStyle(child);
-        if (css.fontSize !== style.fontSize || css.transform !== "none") return;
+        const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
         const range = document.createRange();
-        range.selectNodeContents(child.firstChild);
-        const rects = [...range.getClientRects()].filter(r => r.width && r.height);
-        if (rects.length !== 1) return;
-        const font = `${css.fontStyle} ${css.fontWeight} ${css.fontSize} ${css.fontFamily}`;
-        if (!ascents.has(font)) {
-          metricsCanvas.font = font;
-          ascents.set(font, metricsCanvas.measureText("Hg").fontBoundingBoxAscent);
+        for (let text; (text = walker.nextNode());) {
+          if (!text.data.trim()) continue;
+          const child = text.parentElement;
+          const css = child === node ? style : getComputedStyle(child);
+          if (css.visibility !== "visible" || !Number(css.opacity)) continue;
+          range.selectNodeContents(text);
+          const first = [...range.getClientRects()].find(r => r.width && r.height);
+          if (!first) continue;
+          // A superscript, resized or transformed inline is not a reliable baseline.
+          if (css.fontSize !== style.fontSize || css.transform !== "none" || css.writingMode !== "horizontal-tb"
+            || (child !== node && css.verticalAlign !== "baseline")) return;
+          const font = `${css.fontStyle} ${css.fontWeight} ${css.fontSize} ${css.fontFamily}`;
+          if (!ascents.has(font)) {
+            metricsCanvas.font = font;
+            ascents.set(font, metricsCanvas.measureText("Hg").fontBoundingBoxAscent);
+          }
+          const baseline = first.top - rect.top + ascents.get(font);
+          if (baseline > 0 && baseline <= rect.height && baseline <= 1.6 * parseFloat(css.fontSize)) return pxToPt(baseline);
+          return;
         }
-        const baseline = rects[0].top - rect.top + ascents.get(font);
-        if (baseline > 0 && baseline <= rect.height && baseline <= 1.6 * parseFloat(css.fontSize)) return pxToPt(baseline);
       }
 
-      function inlineTextLineFragments(textNode, style) {
+      function inlineTextLineFragments(textNode, style, keepSpace = false) {
         const raw = String(textNode?.textContent ?? "");
         const mode = whiteSpaceMode(style?.whiteSpace);
-        if (!raw.length || (!raw.trim() && !["pre", "pre-wrap", "break-spaces"].includes(mode))) return [];
+        if (!raw.length || (!keepSpace && !raw.trim() && !["pre", "pre-wrap", "break-spaces"].includes(mode))) return [];
         const range = document.createRange();
         const lines = [];
         const lineForRect = (rect) => {
@@ -1176,28 +1183,20 @@ export async function measureHtmlFile(inputPath, options = {}) {
           || fontSize >= 28;
         if (!isKeyHeading) return null;
 
-        const fragments = [];
-        const textNodes = [];
-        const walk = (current) => {
-          for (const child of current?.childNodes ?? []) {
-            if (child.nodeType === Node.TEXT_NODE) textNodes.push(child);
-            else if (child.nodeType === Node.ELEMENT_NODE && child.tagName.toLowerCase() !== "br") walk(child);
-          }
-        };
-        walk(node);
-        for (const textNode of textNodes) {
-          for (const fragment of inlineTextLineFragments(textNode, style)) {
-            fragments.push({ ...fragment, text: fragment.text });
-          }
-        }
-        fragments.sort((left, right) => left.rect.top - right.rect.top || left.rect.left - right.rect.left);
+        // Keep logical source order (including RTL). Different font sizes can
+        // share a baseline even when their range tops differ by several pixels.
         const renderedLines = [];
-        for (const fragment of fragments) {
-          const previous = renderedLines.at(-1);
-          if (previous && Math.abs(previous.top - fragment.rect.top) <= 1.5) {
-            previous.text += fragment.text;
-          } else {
-            renderedLines.push({ top: fragment.rect.top, text: fragment.text });
+        const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+        for (let textNode; (textNode = walker.nextNode());) {
+          for (const { text, rect } of inlineTextLineFragments(textNode, style, true)) {
+            const previous = renderedLines.at(-1);
+            const overlap = previous && Math.min(previous.top + previous.height, rect.top + rect.height)
+              - Math.max(previous.top, rect.top);
+            if (previous && (Math.abs(previous.top - rect.top) <= 1.5 || overlap > Math.min(previous.height, rect.height) / 2)) {
+              previous.text += text;
+            } else {
+              renderedLines.push({ top: rect.top, height: rect.height, text });
+            }
           }
         }
         const preserveLineWhitespace = ["pre", "pre-wrap", "break-spaces"].includes(whiteSpaceMode(style?.whiteSpace));
@@ -1650,7 +1649,7 @@ export async function measureHtmlFile(inputPath, options = {}) {
 		                const value = Number(raw);
 		                return raw !== null && Number.isFinite(value) && value >= 0 ? value : null;
 		              })(),
-		              firstBaselinePt: kind === "text" ? singleLineBaseline(node, style, rect) : undefined,
+		              firstBaselinePt: kind === "text" ? firstVisibleBaseline(node, style, rect) : undefined,
               pptxLineHeightScale: (() => {
 		                const owner = node.closest("[data-pptx-line-height-scale]");
 		                const raw = owner?.getAttribute("data-pptx-line-height-scale");
