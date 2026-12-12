@@ -2069,6 +2069,13 @@ function replicaTextElement(id, measurement, options = {}) {
       textStroke: replicaTextStroke(style),
       charSpacing: style.letterSpacing,
       textOverflow: replicaTextOverflow(style),
+      // Preserve a complete measured line when the browser shows all its
+      // glyphs. Office otherwise reflows tightly tracked, shrink-to-fit text.
+      ...(measurement.renderedLineCount === 1 && measurement.renderedLines?.[0] === text
+        && !measurement.visibleText && !measurement.lineBreakOffsets?.length
+        && style.overflowX === "visible" && style.overflowY === "visible"
+        && style.textOverflow !== "ellipsis" && style.writingMode === "horizontal-tb"
+        ? { wrap: false } : {}),
       whiteSpace: style.whiteSpace,
       tabSize: style.tabSize,
       preserveWhitespace: Boolean(style.preserveWhitespace),

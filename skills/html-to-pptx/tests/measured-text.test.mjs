@@ -3,7 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import JSZip from "jszip";
 import { it, expect } from "vitest";
-import { materializeTextFonts, measuredTextLines } from "../scripts/lib/text-fit.mjs";
+import { createFontMetricsCatalog } from "../scripts/lib/font-preflight.mjs";
+import { materializeTextFonts, measuredTextLines, measureTextElement } from "../scripts/lib/text-fit.mjs";
 import { runConversion } from "../scripts/convert.mjs";
 
 it("aligns missing inline spaces while keeping a measured hard break exactly once", () => {
@@ -18,6 +19,38 @@ it("aligns missing inline spaces while keeping a measured hard break exactly onc
   expect(element.text).toBe("Q3 同比 20%");
 });
 
+it("measures each face and size, keeping measured wraps and reusing advances per collection face", async () => {
+  const calls = [];
+  const fonts = ["Latin", "Han"].map((familyName, index) => ({
+    familyName, unitsPerEm: 1000,
+    layout(text) {
+      calls.push([familyName, text]);
+      return { positions: [{ xAdvance: index ? 1000 : 500 }] };
+    }
+  }));
+  const catalog = await createFontMetricsCatalog({
+    files: ["test.ttc"], loadFontkit: async () => ({ openSync: () => ({ fonts }) })
+  });
+  const element = { type: "text", x: 0, y: 0, w: 26 / 72, h: 1, maxLines: 1,
+    text: "3天", style: { fontFamily: "Han", fontSize: 20, margin: 0 },
+    runs: [{ text: "3", fontFamily: "Latin", fontSize: 12 }, { text: "天", fontFamily: "Han" }] };
+  const fit = input => measureTextElement(input, { measureText: catalog.measureText });
+  expect(fit(element).lineCount).toBe(1);
+  expect(fit({ ...element, lineBreakOffsets: [1] })).toMatchObject({ lineCount: 2, status: "content-reflow-required" });
+  expect(catalog.measureText("3", 20, { fontFamily: "Latin" })).toBe(10);
+  expect(catalog.measureText("3", 20, { fontFamily: "Han" })).toBe(20);
+  expect(calls).toEqual([["Latin", "3"], ["Han", "天"], ["Han", "3"]]);
+  expect(fit({ ...element, w: 25 / 72 }).lineCount).toBeGreaterThan(1);
+});
+
+it("includes final CSS letter spacing for a measured timeline label without stretching its box", () => {
+  const text = "冻结范围", style = { fontSize: 22.5, charSpacing: -0.45, margin: 0 };
+  const options = { measureText: (value, size) => [...value].length * size };
+  const label = { text, style, renderedLines: [text], runs: [{ text }], w: 117.609375 / 96, h: 44 / 96, maxLines: 1 };
+  expect(measureTextElement(label, options).lineCount).toBe(1);
+  expect(measureTextElement({ ...label, w: 117 / 96 }, options).lineCount).toBe(2);
+});
+
 it.runIf(process.env.PLAYWRIGHT_RUN === "1")("writes measured lines, run sizes and weight overrides as editable paragraphs", async () => {
   const root = await mkdtemp(join(tmpdir(), "pptx-text-"));
   try {
@@ -27,12 +60,19 @@ it.runIf(process.env.PLAYWRIGHT_RUN === "1")("writes measured lines, run sizes a
       p{position:absolute;top:64px;left:64px;margin:0;width:1000px;height:160px;font:bold 32px/1.5 Arial,sans-serif}</style>
       <section data-slide-id="one" class="pptx-slide">
       <p data-pptx-kind="text" id="sample"><span>Q3</span> <span style="font:normal 24px Arial">同比</span><br>增长 20%</p>
+      <p data-pptx-kind="text" id="label" style="top:260px;width:max-content;letter-spacing:-0.6px">冻结范围</p>
+      <p data-pptx-kind="text" id="visible" style="top:440px">完成验收</p>
       </section></html>`);
     const output = join(root, "out");
     await runConversion(path, output, { maxRepairAttempts: 0 });
     const zip = await JSZip.loadAsync(await readFile(join(output, "final.pptx")));
     const xml = await zip.file("ppt/slides/slide1.xml").async("string");
-    const paragraphs = xml.match(/<a:p>[\s\S]*?<\/a:p>/g);
+    const shapes = xml.match(/<p:sp>[\s\S]*?<\/p:sp>/g);
+    const shape = name => shapes.find(s => s.includes('name="' + name + '"'));
+    expect(shape("label")).toContain('wrap="none"');
+    expect(shape("visible")).toContain('wrap="none"');
+    expect(shape("sample")).toContain('wrap="square"');
+    const paragraphs = shape("sample").match(/<a:p>[\s\S]*?<\/a:p>/g);
     expect(paragraphs).toHaveLength(2);
     expect(paragraphs.map(p => [...p.matchAll(/<a:t>(.*?)<\/a:t>/g)].map(m => m[1]).join(""))).toEqual(["Q3 同比", "增长 20%"]);
     expect(paragraphs[0]).toMatch(/<a:rPr [^>]*sz="2400"[^>]*b="1"/);

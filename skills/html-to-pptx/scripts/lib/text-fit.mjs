@@ -286,6 +286,8 @@ export function measuredTextLines(element) {
     }
     append(text.length);
     offset += text.length;
+    if ((run?.style?.breakLine || run?.breakLine) && offset < element.text?.length
+      && !breaks.has(offset) && element.text[offset] !== "\n") lines.push([]);
   }
   return lines.map(line => line.length ? line : [{ run: null, text: "" }]);
 }
@@ -294,6 +296,8 @@ export function materializeLineBreaks(text, element) {
   return measuredTextLines({ ...element, text, runs: null })
     .map(line => line.map(piece => piece.text).join("")).join("\n");
 }
+
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 function segmentsForLine(line) {
   if (!line) return [""];
@@ -342,9 +346,29 @@ export function measureTextElement(element, options = {}) {
   const charSpacing = Number(element.style?.charSpacing ?? typography.charSpacing ?? 0);
   const measureText = (text, size, font) => {
     const width = baseMeasureText(text, size, font);
-    return width + Math.max(0, [...String(text ?? "")].length - 1) * charSpacing;
+    // Chromium includes tracking on the final cluster in the advance of a
+    // shrink-to-fit inline box. Combining marks do not incur extra tracking.
+    const count = charSpacing ? [...graphemes.segment(text)].length : 0;
+    return (Number.isFinite(width) ? width : heuristicMeasure(text, size)) + count * charSpacing;
   };
-  const lineCount = wrappedLineCount(element.text, availableWidth * 72, fontSize, measureText, options.font);
+  const widthPt = availableWidth * 72;
+  const base = options.font ?? resolvedFont(element, tokens);
+  const lineCount = measuredTextLines(element).reduce((count, line) => {
+    // Measuring the entire line in one face silently changes the widths of
+    // Latin digits beside Han text. Follow the exact runs used by the writer.
+    let width = 0;
+    for (const { run, text } of line) {
+      const s = run?.style ?? run;
+      const font = s ? { ...base, fontFamily: s.fontFamily ?? base.fontFamily,
+        fontWeight: s.fontWeight ?? base.fontWeight, fontStyle: s.fontStyle,
+        italic: s.fontStyle ? /italic|oblique/.test(s.fontStyle) : base.italic } : base;
+      width += measureText(text, Number(s?.fontSize ?? fontSize), font);
+    }
+    if (width <= widthPt) return count + 1;
+    const text = line.map(r => r.text).join("");
+    const wrapped = wrappedLineCount(text, widthPt, fontSize, measureText, base);
+    return count + Math.max(wrapped, widthPt > 0 ? Math.ceil(width / widthPt) : 1);
+  }, 0);
   const maxLines = Number.isInteger(Number(element.maxLines)) ? Number(element.maxLines) : null;
   const lineLimitExceeded = maxLines !== null && lineCount > maxLines;
   const requiredHeight = (lineCount * fontSize * lineHeight + margin.top + margin.bottom) / 72;

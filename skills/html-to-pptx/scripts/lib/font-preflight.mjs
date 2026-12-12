@@ -674,7 +674,9 @@ export async function createFontMetricsCatalog(options = {}) {
     }
     return null;
   };
-  const cache = new Map();
+  const cache = new Map(), advances = new Map();
+  const segmenter = typeof Intl?.Segmenter === "function"
+    ? new Intl.Segmenter(undefined, { granularity: "grapheme" }) : null;
   function resolveEntry(request, text = "", allowFallback = true) {
     const query = normalizeFontRequest(request, text);
     const key = JSON.stringify([query, allowFallback]);
@@ -711,12 +713,11 @@ export async function createFontMetricsCatalog(options = {}) {
     resolveFontSegments(request, text = "") {
       const source = String(text ?? "");
       if (!source) return [];
-      const graphemes = typeof Intl?.Segmenter === "function"
-        ? [...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(source)].map((entry) => entry.segment)
-        : [...source];
+      const graphemes = segmenter?.segment(source) ?? source;
       const segments = [];
       let currentEntry = null;
-      for (const grapheme of graphemes) {
+      for (const item of graphemes) {
+        const grapheme = item.segment ?? item;
         const entry = /\s/u.test(grapheme) && currentEntry
           ? currentEntry
           : resolveEntry(request, grapheme, true);
@@ -740,10 +741,15 @@ export async function createFontMetricsCatalog(options = {}) {
       const entry = resolveEntry(font, text, font.allowFallback === true);
       const face = entry?._face;
       if (!face) return null;
-      const layout = face.layout(String(text ?? ""));
-      const advance = (layout.positions ?? []).reduce((sum, position) => sum + Number(position.xAdvance ?? 0), 0);
-      // The selected face already accounts for the weight in its advances.
-      return advance / Number(face.unitsPerEm) * Number(fontSize);
+      // Face IDs are scoped to this catalog. Keep design units so a second
+      // size, another slide or the post-render audit can reuse the shaping.
+      const source = String(text ?? "");
+      const key = JSON.stringify([entry.filePath, entry.faceIndex, source]);
+      if (advances.has(key)) return advances.get(key) * Number(fontSize);
+      const layout = face.layout(source);
+      const width = (layout.positions ?? []).reduce((sum, p) => sum + Number(p.xAdvance ?? 0), 0) / Number(face.unitsPerEm);
+      if (advances.size < 8192 && source.length <= 2048) advances.set(key, width);
+      return width * Number(fontSize);
     }
   };
 }

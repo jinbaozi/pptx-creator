@@ -80,6 +80,7 @@ function textOptions(element, design, language) {
     align: style.align ?? "left",
     valign: style.valign ?? "top",
     charSpacing: style.charSpacing,
+    ...(style.wrap === false && element.renderedLines?.[0] === element.text ? { wrap: false } : {}),
     ...(lineSpacing > 0 ? { lineSpacing }
       : style.lineHeightNormal ? {} : { lineSpacingMultiple: style.pptxLineHeight ?? style.lineHeight ?? typography.lineHeight }),
     // Every text box is authored with an explicit geometry/line policy.  Do
