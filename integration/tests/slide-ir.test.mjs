@@ -119,3 +119,24 @@ it.each([
   expect(digest(base.ir)).toBe(base.sha256);
   expect(base.ir.meta.revision).toBe(0);
 });
+
+it("scans rich text, nested groups, separate table cells and chart labels in the shipped IR", async () => {
+  const { textPages } = await import("../../skills/text-to-html/scripts/core/writing-styles/blocks.mjs");
+  const { lintPages } = await import("../../skills/text-to-html/scripts/core/writing-styles/lint.mjs");
+  const ir = load("html");
+  const [heading, group, table, chart] = ir.slides[0].nodes;
+  group.content.children.push({ ...structuredClone(heading), id: "nested" });
+  group.content.children.at(-1).content.paragraphs[0].runs = [
+    { text: "赋", styleRef: "title" }, { text: "能", styleRef: "body" }
+  ];
+  table.content.cells[1].paragraphs[0].runs[0].text = "全";
+  table.content.cells[2].paragraphs[0].runs[0].text = "景";
+  chart.content.yAxis = { title: "闭环" };
+  ir.slides[0].notes = "抓手";
+  const result = lintPages(textPages(ir), { style: "engineering-spec" });
+  expect(result.issues.map(i => i.object)).toEqual(["nested", "bar"]);
+  expect(result.issues[0].ranges.map(r => r.path)).toEqual([
+    "/slides/0/nodes/1/content/children/3/content/paragraphs/0/runs/0/text",
+    "/slides/0/nodes/1/content/children/3/content/paragraphs/0/runs/1/text"
+  ]);
+});

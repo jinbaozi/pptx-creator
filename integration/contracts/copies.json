@@ -23,7 +23,7 @@
       "dependencies": [
         "node:crypto"
       ],
-      "sha256": "03d1eace7abb9a83199ee889c35ef2c219c55d377186929add34ccaecff498b8"
+      "sha256": "2340695ed99ed550547beb56e5d71085a6dc40c54ee73e874d997760b74d638e"
     },
     {
       "owner": "text-to-html",

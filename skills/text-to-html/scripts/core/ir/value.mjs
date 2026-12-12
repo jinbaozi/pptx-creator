@@ -14,7 +14,7 @@ export function requireIR(ok, code, path, detail) {
 const maxDepth = 96;
 const invalidKey = new Set(["__proto__", "constructor", "prototype"]);
 
-function parseIR(text) {
+export function parseIR(text) {
   // JSON.parse keeps only the last occurrence of a key, including escaped aliases.
   const stack = [];
   for (const token of text.matchAll(/"(?:[^"\\]|\\.)*"\s*:?|[{}[\]]/g)) {

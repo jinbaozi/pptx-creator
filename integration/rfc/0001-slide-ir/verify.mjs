@@ -9,7 +9,7 @@ const read = name => readFileSync(new URL(name, import.meta.url), "utf8");
 const load = name => JSON.parse(read(name));
 const schemaFile = "../../../skills/text-to-html/schemas/slide-ir.schema.json";
 const schema = load(schemaFile);
-const policy = load("writing-policy.json");
+const policy = load("../../../skills/text-to-html/scripts/core/writing-styles/writing-policy.json");
 const budget = load("budget.json");
 const hash = data => createHash("sha256").update(data).digest("hex");
 assert.equal(hash(read(schemaFile)), "7781a78f95460179d3d7fe990d5e390f4fca822bb2c783f9c1c09f235411f9e5");
