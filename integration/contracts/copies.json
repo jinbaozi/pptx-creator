@@ -69,6 +69,22 @@
         "./value.mjs"
       ],
       "sha256": "1e666bf393b40724b7ae49889f02014bde6dfb5edcf69bcb27dfb73ec65df87b"
+    },
+    {
+      "owner": "html-to-pptx",
+      "path": "scripts/renderers/pptx/package.mjs",
+      "consumers": [
+        "image-to-pptx"
+      ],
+      "language": "mjs",
+      "dependencies": [
+        "jszip",
+        "node:crypto",
+        "node:fs",
+        "node:fs/promises",
+        "node:stream/promises"
+      ],
+      "sha256": "a1c9fb2e26850107c5933ec4ae2305226f64053e5b25ece951b4f59775b3992a"
     }
   ]
 }

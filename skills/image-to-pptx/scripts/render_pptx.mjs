@@ -3,6 +3,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, posix, relative, resolve, win32 } from "node:path";
 import { pathToFileURL } from "node:url";
 import JSZip from "jszip";
+import { writePresentation } from "./renderers/pptx/package.mjs";
 import pptxgen from "pptxgenjs";
 
 const clamp = (value, minimum, maximum) => Math.max(minimum, Math.min(maximum, value));
@@ -894,22 +895,6 @@ function patchBackgroundGradient(xml, gradient) {
   return replaceXmlRanges(xml, [{ start: cSld.start, end: cSld.start, value: replacement }]);
 }
 
-async function patchSlideXml(pptxPath, patches) {
-  if (!patches.some((item) => item?.length || item)) return;
-  const zip = await JSZip.loadAsync(await readFile(pptxPath));
-  for (const [slideIndex, patch] of patches.entries()) {
-    if (!patch || (Array.isArray(patch) && patch.length === 0)) continue;
-    const file = zip.file(`ppt/slides/slide${slideIndex + 1}.xml`);
-    if (!file) continue;
-    let xml = await file.async("string");
-    if (patch.background) xml = patchBackgroundGradient(xml, patch.background);
-    for (const item of patch.gradients ?? []) xml = patchShapeGradient(xml, item.id, item.gradient);
-    if (patch.groups?.length) xml = patchGroupsXml(xml, patch.groups);
-    zip.file(`ppt/slides/slide${slideIndex + 1}.xml`, xml);
-  }
-  await writeFile(pptxPath, await zip.generateAsync({ type: "nodebuffer" }));
-}
-
 function xmlEscape(value) {
   return String(value ?? "")
     .replaceAll("&", "&amp;")
@@ -1207,7 +1192,7 @@ export async function renderPptx(analysisPath, outputPath, editabilityPath, pack
   const typeCounts = {};
   const sourceById = new Map((analysis.sources ?? []).map((source) => [source.id, source]));
   const renderPlans = [];
-  const slidePatches = [];
+  const transforms = new Map();
   for (const plan of analysis.slides) {
     const slide = pptx.addSlide();
     const background = plan.background && typeof plan.background === "object" ? plan.background : null;
@@ -1234,14 +1219,19 @@ export async function renderPptx(analysisPath, outputPath, editabilityPath, pack
       typeCounts[rendered] = Number(typeCounts[rendered] ?? 0) + 1;
     }
     if (prepared.groups.length) typeCounts.group = Number(typeCounts.group ?? 0) + prepared.groups.length;
-    slidePatches.push({ background: backgroundGradient, gradients, groups: prepared.groups });
+    if (backgroundGradient || gradients.length || prepared.groups.length) {
+      transforms.set(renderPlans.length - 1, xml => {
+        if (backgroundGradient) xml = patchBackgroundGradient(xml, backgroundGradient);
+        for (const item of gradients) xml = patchShapeGradient(xml, item.id, item.gradient);
+        return prepared.groups.length ? patchGroupsXml(xml, prepared.groups) : xml;
+      });
+    }
     if (typeof slide.addNotes === "function") {
       slide.addNotes(`Source: ${plan.sourceRef}. OCR confidence is recorded in ocr-report.json.`);
     }
   }
   await mkdir(dirname(resolve(outputPath)), { recursive: true });
-  await pptx.writeFile({ fileName: resolve(outputPath) });
-  await patchSlideXml(resolve(outputPath), slidePatches);
+  await writePresentation(pptx, resolve(outputPath), transforms);
   const report = await inspectPptx(resolve(outputPath), analysis, typeCounts, renderPlans, size);
   if (editabilityPath) {
     await mkdir(dirname(resolve(editabilityPath)), { recursive: true });

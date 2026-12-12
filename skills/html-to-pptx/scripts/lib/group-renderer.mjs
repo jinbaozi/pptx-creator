@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { rewriteSlides } from "./ooxml-tools.mjs";
+import { rewriteSlides } from "../renderers/pptx/package.mjs";
 import { isNativeChartElement } from "./chart-renderer.mjs";
 
 export const EMU_PER_INCH = 914400;

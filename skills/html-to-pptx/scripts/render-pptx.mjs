@@ -1,5 +1,5 @@
 import { mkdir, readFile } from "node:fs/promises";
-import { rewriteSlides } from "./lib/ooxml-tools.mjs";
+import { writePresentation } from "./renderers/pptx/package.mjs";
 import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import pptxgen from "pptxgenjs";
@@ -827,12 +827,7 @@ async function main() {
     countersBySlide.push(counters);
   }
 
-  if (transforms.size) {
-    const bytes = await pptx.write({ outputType: "nodebuffer" });
-    await rewriteSlides(bytes, outputPath, transforms);
-  } else {
-    await pptx.writeFile({ fileName: outputPath });
-  }
+  await writePresentation(pptx, outputPath, transforms);
   const editabilityCounter = aggregateCounters(countersBySlide);
   const fontNames = collectFontNames(manifest, design).map((requested) => ({
     element: "design-tokens",

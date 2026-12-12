@@ -113,7 +113,8 @@ export async function checkSourceCopies(root, { write = false } = {}) {
         const other = records.get(ref);
         if (!other || names.some(name => !other.names.includes(name)) || (ir && !other.ir)) fail("missing local dependency", spec);
         visit(ref);
-      } else if (!["node:crypto", "node:fs"].includes(spec)) {
+      } else if (!["node:crypto", "node:fs"].includes(spec) &&
+                 !(!ir && ["node:fs/promises", "node:stream/promises"].includes(spec))) {
         const pkg = spec.split("/").slice(0, spec.startsWith("@") ? 2 : 1).join("/");
         const versions = names.map(name => packageDeps.get(name)[pkg]);
         if ((ir && pkg !== "ajv") || !versions[0] || new Set(versions).size !== 1) fail("undeclared or inconsistent package", spec);
