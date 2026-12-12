@@ -2,12 +2,15 @@
 import { createHash } from "node:crypto";
 import { access, readFile, stat } from "node:fs/promises";
 import { readFileSync } from "node:fs";
-import { isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
 import JSZip from "jszip";
 import { inflateSync } from "node:zlib";
+import { imageSnapshot } from "./parsers/image/slide-ir.mjs";
+import { parseIR } from "./core/ir/value.mjs";
+import { snapshot } from "./core/ir/snapshot.mjs";
 import { validatePresentationPackageFile } from "./validate-presentation-package.mjs";
 
 const analysisSchemaPath = fileURLToPath(new URL("../schemas/analysis.schema.json", import.meta.url));
@@ -1498,7 +1501,7 @@ export async function validateOutput(outputDir) {
   if (qa.status === "passed" && renderReport.fonts.some((font) => font?.status !== "available")) {
     fail("E_FONT_RUNTIME", "a requested render font is missing or substituted");
   }
-  await validateFontInventory(root, analysis, qa, renderReport);
+  const inventory = await validateFontInventory(root, analysis, qa, renderReport);
   const { width: requestedWidth, height: requestedHeight } = validateRenderSize(renderReport, analysis);
   const lineage = renderReport.lineage;
   if (!lineage?.sourcePptx || !lineage?.preview || !lineage?.reconstructionPlanRef) fail("E_CONTRACT", "preview lineage is missing");
@@ -1539,6 +1542,22 @@ export async function validateOutput(outputDir) {
   }
   assertReconstructionPlanLineage(reconstructionPlanRef, summary.reconstructionPlanRef);
   await validateReconstructionPlanRef(root, summary.reconstructionPlanRef, "run summary reconstruction plan");
+  if (summary.slideIR || run.artifacts.some(a => a.path === "slide-ir.json")) {
+    let parentSha256;
+    for (const [revision, entry] of loadedHistory.entries()) {
+      const doc = imageSnapshot(entry.analysis, inventory, { revision, ...(revision && { parentSha256 }) });
+      const path = local(root, entry.item.analysisRef.path, "IR history");
+      const saved = snapshot(parseIR(await readFile(join(dirname(path), "slide-ir.json"), "utf8")));
+      if (doc.sha256 !== saved.sha256) fail("E_REPAIR_HISTORY", "IR differs from candidate analysis");
+      parentSha256 = doc.sha256;
+    }
+    const published = snapshot(parseIR(await readFile(join(root, "slide-ir.json"), "utf8")));
+    if (published.sha256 !== parentSha256 || summary.slideIR?.sha256 !== parentSha256
+        || summary.slideIR.path !== "slide-ir.json" || summary.slideIR.phase !== published.ir.phase
+        || summary.slideIR.revision !== published.ir.meta.revision) {
+      fail("E_CONTRACT", "published IR and selected candidate differ");
+    }
+  }
   let protocol = null;
   if (run.protocol) {
     protocol = await validatePresentationPackageFile(local(root, run.protocol.path, "run.protocol.path"));

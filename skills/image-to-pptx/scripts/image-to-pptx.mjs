@@ -17,6 +17,8 @@ import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { buildHtmlPackage } from "./build_html_package.mjs";
+import { imageSnapshot } from "./parsers/image/slide-ir.mjs";
+import { projectImage } from "./renderers/pptx/image.mjs";
 import { renderPptx } from "./render_pptx.mjs";
 import { reconstructionRepairSafety, validateFontInventory, validateOutput, validateReconstructionPlan } from "./validate_output.mjs";
 
@@ -111,7 +113,7 @@ async function atomicCopyDirectory(source, target) {
 }
 
 export async function removeIncompleteDelivery(output) {
-  for (const name of ["final.pptx", "preview", "html-package", "run.json", "qa-report.json", "verification-state.json"]) {
+  for (const name of ["final.pptx", "slide-ir.json", "preview", "html-package", "run.json", "qa-report.json", "verification-state.json"]) {
     await rm(join(output, name), { recursive: true, force: true });
   }
 }
@@ -530,7 +532,7 @@ function noObservableRouteDelta(currentVisual, candidateVisual, appliedActions =
   });
 }
 
-async function runCandidate({ python, output, analysis, iteration, attemptId = String(iteration), appliedActions = [] }) {
+async function runCandidate({ python, output, analysis, iteration, attemptId = String(iteration), parentSha256, appliedActions = [] }) {
   const attempt = join(output, "reports", `attempt-${attemptId}`);
   await mkdir(attempt, { recursive: true });
   const analysisPath = join(attempt, "analysis.json");
@@ -546,10 +548,12 @@ async function runCandidate({ python, output, analysis, iteration, attemptId = S
     await writeFile(analysisPath, `${JSON.stringify(candidateAnalysis, null, 2)}\n`);
   }
   // Initial analysis and every rebuilt trial must independently pass both checks.
-  await validateFontInventory(output, candidateAnalysis, { fontInventory: candidateAnalysis.fontInventoryRef });
+  const inventory = await validateFontInventory(output, candidateAnalysis, { fontInventory: candidateAnalysis.fontInventoryRef });
   await validateReconstructionPlan(output, candidateAnalysis);
   analysis = candidateAnalysis;
-  const rendered = await renderPptx(analysisPath, pptxPath, editabilityPath, output);
+  const doc = imageSnapshot(analysis, inventory, { revision: iteration, ...(iteration && { parentSha256 }) });
+  await writeJson(join(attempt, "slide-ir.json"), doc.ir);
+  const rendered = await renderPptx(analysisPath, pptxPath, editabilityPath, output, projectImage(doc, analysis));
   await run(python, [
     join(SKILL_ROOT, "scripts", "render_preview.py"),
     pptxPath,
@@ -595,6 +599,7 @@ async function runCandidate({ python, output, analysis, iteration, attemptId = S
   return {
     iteration,
     attemptId,
+    slideIR: { path: "slide-ir.json", sha256: doc.sha256, phase: doc.ir.phase, revision: iteration },
     attempt,
     analysis,
     analysisPath,
@@ -708,6 +713,7 @@ async function publishRun({ output, best, history, maxRepairs, htmlPackage }) {
   // partially copied final must never be observable as a delivery artifact.
   await atomicCopyFile(best.pptxPath, pptxPath);
   await atomicCopyDirectory(best.previewDir, previewPath);
+  await copyFile(join(best.attempt, "slide-ir.json"), join(output, "slide-ir.json"));
   await copyFile(best.analysisPath, join(output, "analysis.json"));
   await copyFile(best.visualPath, join(output, "reports", "visual-report.json"));
   await copyFile(best.editabilityPath, join(output, "reports", "editability-report.json"));
@@ -922,6 +928,7 @@ async function publishRun({ output, best, history, maxRepairs, htmlPackage }) {
       sha256: source.sha256
     })),
     summary: {
+      slideIR: best.slideIR,
       qa: { path: "qa-report.json", sha256: qaDigest },
       pptx: { path: pptxName, sha256: await digest(pptxPath) },
       preview: previewSummary,
@@ -1007,6 +1014,7 @@ export async function build(options) {
             python,
             output,
             analysis: calibrated.analysis,
+            parentSha256: current.slideIR.sha256,
             iteration,
             attemptId: `${iteration}-candidate-${beamIndex + 1}`,
             appliedActions: calibrated.appliedActions
