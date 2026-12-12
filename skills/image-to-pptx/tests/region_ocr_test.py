@@ -37,6 +37,22 @@ class FakeProvider(analyze_images.OcrProvider):
 
 
 class RegionOcrTest(unittest.TestCase):
+    def test_refines_single_line_without_losing_accents_or_another_full_line(self):
+        bounds = analyze_images._line_ink
+        mask = Image.new("L", (100, 40))
+        mask.paste(255, (4, 2, 96, 24))
+        mask.paste(255, (4, 36, 70, 40))
+        self.assertEqual(bounds(mask), (4, 2, 96, 24))
+        self.assertEqual(bounds(mask.transpose(Image.Transpose.FLIP_TOP_BOTTOM)), (4, 16, 96, 38))
+        mask.paste(0, (12, 36, 70, 40))
+        self.assertEqual(bounds(mask), mask.getbbox())
+        mask.paste(255, (4, 32, 96, 40))
+        self.assertEqual(bounds(mask), mask.getbbox())
+        mask = Image.new("L", (100, 30))
+        mask.paste(255, (3, 9, 96, 21))
+        self.assertEqual(bounds(mask), mask.getbbox())
+
+
     def test_trim_blank_ocr_padding_keeps_detector_evidence(self):
         image = Image.new("RGB", (160, 80), "white")
         image.paste("black", (11, 4, 33, 10))

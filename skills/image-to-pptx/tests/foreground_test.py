@@ -8,7 +8,7 @@ from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
-from analyze_images import Box, foreground_color  # noqa: E402
+from analyze_images import Box, exact_color_components, foreground_color  # noqa: E402
 
 SOURCES = ROOT / "tests" / "fixtures" / "visual-benchmark-matrix" / "sources"
 
@@ -39,6 +39,35 @@ class ForegroundTest(unittest.TestCase):
             for box, expected in observations:
                 with self.subTest(sample=sample, box=box):
                     self.assertEqual(foreground_color(image, box), expected)
+
+    def test_opaque_underlay_needs_independent_evidence_for_the_missing_ink(self):
+        with Image.open(SOURCES / "en-info-01.png") as source:
+            image = source.convert("RGB")
+        box = Box(0, 0, 640, 68).as_dict()
+        title = dict(text="PRODUCT SIGNALS 01", confidence=0.96, pixelBox=Box(28, 15, 263, 37).as_dict())
+
+        def headers(lines):
+            shapes, _ = exact_color_components(image, (247, 248, 250), lines=lines)
+            return [shape for shape in shapes if shape["pixelBox"] == box]
+
+        self.assertFalse(headers([]))
+        self.assertFalse(headers([{**title, "confidence": 0.64}]))
+        header, = headers([title])
+        self.assertEqual(header["color"], "#1F2937")
+        self.assertLess(header["confidence"], 0.90)  # preserve observed component share
+        image.putpixel((13, 0), (255, 255, 255))
+        self.assertFalse(headers([title]))
+
+    def test_no_double_counting_unknown_holes_or_page_background(self):
+        image = Image.new("RGB", (150, 80), "white")
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((10, 10, 109, 49), fill="navy")
+        draw.rectangle((20, 18, 29, 27), fill="yellow")
+        draw.rectangle((60, 18, 82, 37), fill="red")
+        line = dict(text="AA", confidence=0.96, pixelBox=Box(18, 16, 35, 16).as_dict())
+        shapes, _ = exact_color_components(image, (255, 255, 255), lines=[line] * 4)
+        self.assertFalse([s for s in shapes if s["color"] == "#000080"])
+        self.assertFalse([s for s in shapes if s["pixelBox"] == Box(0, 0, 150, 80).as_dict()])
 
     def test_label_crossing_a_bar_excludes_both_backgrounds(self):
         image = Image.new("RGB", (130, 32), "#FFFDF8")

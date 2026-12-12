@@ -742,6 +742,42 @@ def _region_candidate_from_payload(
     }
 
 
+def _line_ink(mask: Image.Image):
+    """Trim single-line padding while retaining accents and comparable adjacent lines."""
+    bounds = mask.getbbox()
+    if not bounds:
+        return None
+    w, h = mask.size
+    left, top, right, bottom = bounds
+    if right - left < w / 2:
+        return None
+    if bottom - top < h / 2:
+        # A padded, centered caption may occupy less than half the OCR crop.
+        return bounds if (bottom - top >= h / 3 and right - left >= .8 * w
+                          and abs(top + bottom - h) <= .15 * h) else None
+    if h < 16 or (top and bottom < h):
+        return bounds
+    # The detector may include the beginning or end of the adjacent line.
+    # Split only at a large blank gap. Require the fragment to span the
+    # crop, touch its edge, and contribute less than 20% of the ink.
+    rows = np.count_nonzero(np.asarray(mask), axis=1)
+    occupied = np.flatnonzero(rows)
+    gaps = np.diff(occupied)
+    for index in np.flatnonzero(gaps - 1 >= h * .2):
+        a, b = int(occupied[index]) + 1, int(occupied[index+1])
+        if top == 0 and rows[:a].sum() < .2 * rows.sum() and bottom - b >= .5 * h:
+            fragment, keep, dy = (0, 0, w, a), (0, b, w, h), b
+        elif bottom == h and rows[b:].sum() < .2 * rows.sum() and a - top >= .5 * h:
+            fragment, keep, dy = (0, b, w, h), (0, 0, w, a), 0
+        else:
+            continue
+        x0, _, x1, _ = mask.crop(fragment).getbbox()
+        l, t, r, end = mask.crop(keep).getbbox()
+        if x1 - x0 >= w / 2 and r - l >= w / 2:
+            return l, t + dy, r, end + dy
+    return bounds
+
+
 def regional_ocr(
     image: Image.Image,
     lines: list[dict[str, Any]],
@@ -874,17 +910,16 @@ def regional_ocr(
                 "budgetLimit": budget,
             }
     # OCR engines can report the entire padded recognition crop as a line.
-    # Preserve the raw detector result and trim only blank borders on source pixels.
+    # Preserve the raw detector result and refine the layout independently on source pixels.
     for item in selected_lines:
         raw = item["pixelBox"]
         x, y, w, h = (raw[k] for k in ("x", "y", "w", "h"))
-        ink = measure_ink(image, raw).crop((x, y, x + w, y + h)).getbbox()
+        ink = _line_ink(measure_ink(image, raw).crop((x, y, x + w, y + h)))
         if ink is None:
             continue
         left, top, right, bottom = ink
-        if right - left >= w / 2 and bottom - top >= h / 2:
-            box = Box(x + left, y + top, right - left, bottom - top)
-            item.update(pixelBox=box.as_dict(), polygon=box_polygon(box))
+        box = Box(x + left, y + top, right - left, bottom - top)
+        item.update(pixelBox=box.as_dict(), polygon=box_polygon(box))
     selected_lines.sort(key=lambda item: (item["pixelBox"]["y"], item["pixelBox"]["x"], item.get("readingOrder", 0)))
     for order, line in enumerate(selected_lines, 1):
         line["readingOrder"] = order
@@ -1308,6 +1343,8 @@ def exact_color_components(
     image: Image.Image,
     background: tuple[int, int, int],
     tolerance: int = COLOR_TOLERANCE,
+    lines: Iterable[dict[str, Any]] = (),
+    threshold: float = 0.70,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Extract flat components while joining anti-aliased near-colors.
 
@@ -1322,6 +1359,40 @@ def exact_color_components(
     shapes: list[dict[str, Any]] = []
     connectors: list[dict[str, Any]] = []
     minimum = max(80, round(width * height * 0.00008))
+
+    labels = [
+        Box(**line["pixelBox"]) for line in lines
+        if line.get("confidence", 0) >= max(0.85, threshold)
+        and sum(c.isalnum() for c in line.get("text", "")) >= 2
+    ]
+
+    def solid_under_label(box: Box, active: np.ndarray, count: int, color: tuple[int, int, int]) -> bool:
+        # A cut-out raster would expose the page colour behind editable glyphs.
+        # Require intact edges and count only observed stroke pixels, once.
+        if not labels or not all(edge.all() for edge in (active[0], active[-1], active[:, 0], active[:, -1])):
+            return False
+        interior = [
+            label for label in labels
+            if box.x < label.x < label.right < box.right and box.y < label.y < label.bottom < box.bottom
+            and label.area <= box.area * 0.5
+        ]
+        required = 0.90 * box.area
+        if count + sum(label.area for label in interior) < required:
+            return False
+        explained = active.copy()
+        for label in interior:
+            ink = _parse_hex_color(foreground_color(image, label))
+            if ink is None or color_distance(ink, color) < max(18, tolerance * 2):
+                continue
+            crop = image.crop((label.x, label.y, label.right, label.bottom))
+            y, x = label.y - box.y, label.x - box.x
+            covered = explained[y:y + label.h, x:x + label.w]
+            strokes = rgb_distances(crop, ink) <= tolerance
+            count += np.count_nonzero(strokes & ~covered)
+            if count >= required:
+                return True
+            covered |= strokes
+        return False
 
     for region, active in component_regions(rgb, minimum, 4, tolerance):
         box = Box(**region.as_dict())
@@ -1363,7 +1434,7 @@ def exact_color_components(
             (box.w >= width * 0.04 and box.h >= height * 0.02)
             or (box.w <= 16 and box.h >= height * 0.12)
             or (box.h <= 16 and box.w >= width * 0.12)
-        ) and fill_ratio >= 0.90:
+        ) and (fill_ratio >= 0.90 or solid_under_label(box, active, count, representative)):
             shapes.append(
                 {
                     **base,
@@ -2293,7 +2364,7 @@ def analyze_slide(
             "E_FONT_RUNTIME",
             "fontTools is required for deterministic font inventory; install the pinned requirements",
         )
-    shapes, connectors = exact_color_components(normalized, background, COLOR_TOLERANCE)
+    shapes, connectors = exact_color_components(normalized, background, COLOR_TOLERANCE, lines, threshold)
     slide_id = f"slide-{slide_index:03d}"
     source_id = f"source-{slide_index:03d}"
     applied_corrections = []
