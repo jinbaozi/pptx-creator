@@ -4273,7 +4273,7 @@ function hasMarkedContentDescendant(node, slide) {
       && normalizeCoverageText(textContent(descendant)).length > 0) ?? false;
 }
 
-function sourceContentBlocks(slides) {
+function sourceContentBlocks(slides, checkedLabels) {
   const blocks = [];
   for (const slide of slides) {
     const nodes = slide.querySelectorAll("h1,h2,h3,h4,h5,h6,p,li,th,td,.metric,[data-metric]");
@@ -4288,7 +4288,7 @@ function sourceContentBlocks(slides) {
     }
     for (const node of slide.querySelectorAll("*")) {
       const tag = String(node.tagName ?? "").toLowerCase();
-      if (isCoverageHidden(node, slide)) continue;
+      if (checkedLabels.has(node) || isCoverageHidden(node, slide)) continue;
       if ((node.childNodes ?? []).some((child) => child?.tagName)) continue;
       const semantic = node.hasAttribute?.("data-pptx-kind")
         || node.hasAttribute?.("data-pptx-type")
@@ -4316,15 +4316,52 @@ function emittedContentBlocks(slides) {
   return blocks.filter(Boolean);
 }
 
+// A preview label belongs to one chart, row and series. Matching the same
+// number elsewhere in the deck cannot establish that this value survived.
+function chartLabel({ data, style = {}, kind }, key) {
+  const match = /^(tick|legend|category|value|kpi)-(\d+)(?:-(\d+))?$/.exec(key);
+  if (!match || !Array.isArray(data)) return;
+  const [, role, row, column] = match;
+  const names = Object.keys(data[0]?.series ?? {});
+  if (role === "tick") {
+    const { valAxisMinVal: min, valAxisMajorUnit: step, valAxisMaxVal: max } = style;
+    const n = Number((Number(min) + Number(row) * Number(step)).toPrecision(12));
+    if (step > 0 && Number.isFinite(n) && n <= max) return n;
+  }
+  if (role === "legend" && style.showLegend !== false) return names[row];
+  const point = data[row];
+  if (!point) return;
+  if (role === "category") return point.label;
+  if (role === "kpi" && kind === "kpiGroup") return names.length > 1 ? point.label + " / " + names[column] : point.label;
+  if (role === "value" && style.showValues !== false) {
+    return names.length ? point.series?.[names[column]] : column === "0" ? point.value : undefined;
+  }
+}
+
 export function measureContentCoverage(sourceSlides, manifestSlides) {
-  const source = sourceContentBlocks(sourceSlides);
+  const checked = new Set(), missing = [];
+  for (const [index, slide] of sourceSlides.entries()) {
+    const charts = new Map((manifestSlides[index]?.elements ?? []).filter(e => e.type === "chart").map(e => [e.id, e]));
+    for (const node of slide.querySelectorAll("[data-pptx-chart]")) {
+      const chart = charts.get(stableNodeId(node));
+      for (const label of node.querySelectorAll("svg text[data-chart-key]")) {
+        if (isCoverageHidden(label, slide)) continue;
+        checked.add(label);
+        const text = textContent(label).trim();
+        const expected = chart && chartLabel(chart, label.getAttribute("data-chart-key"));
+        if (expected == null || String(expected) !== text) missing.push(text);
+      }
+    }
+  }
+  const source = sourceContentBlocks(sourceSlides, checked);
   const emitted = emittedContentBlocks(manifestSlides);
-  const missing = source.filter((block) => !emitted.some((candidate) => candidate.includes(block)));
-  const covered = source.length - missing.length;
+  for (const block of source) if (!emitted.some(candidate => candidate.includes(block))) missing.push(block);
+  const total = source.length + checked.size;
+  const covered = total - missing.length;
   return {
-    sourceBlocks: source.length,
+    sourceBlocks: total,
     coveredBlocks: covered,
-    ratio: source.length === 0 ? 1 : Math.round((covered / source.length) * 10000) / 10000,
+    ratio: total === 0 ? 1 : Math.round((covered / total) * 10000) / 10000,
     missing
   };
 }
@@ -4444,6 +4481,8 @@ export function convertHtmlToManifest(html, options = {}) {
   }
 
   const inputHints = buildInputHints(sourceSlides, options.measurements, options);
+  // Validate the actual chart data after replacing previews, before accepting coverage.
+  options.materializeCharts?.(root, manifest, html);
   const contentCoverage = measureContentCoverage(sourceSlides, slides);
 
   // Return shape: by default a manifest. When `options.returnMetadata` is

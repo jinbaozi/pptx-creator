@@ -46,27 +46,29 @@ export function renderChartPreview(chart, tokens, id) {
   const { rows, names, low, high, ticks, palette } = model;
   const width = 900, height = 480;
   const plot = { x: chart.kind === "horizontalBar" ? 210 : 82, y: 44, w: chart.kind === "horizontalBar" ? 600 : 750, h: 340 };
+  const bandFill = 0.7;
+  model.spec.style.previewPlot = { width, height, ...plot, bandFill };
   const sx = (v) => plot.x + ((v - low) / (high - low)) * plot.w;
   const sy = (v) => plot.y + plot.h - ((v - low) / (high - low)) * plot.h;
   let serial = 0;
-  const text = (x, y, value, anchor = "middle", fill = tokens.colors.text) => `<text x="${coordinate(x)}" y="${coordinate(y)}" text-anchor="${anchor}" fill="${escapeHtml(fill)}" font-size="18" data-pptx-id="${id}-label-${++serial}" data-pptx-kind="text" data-type-tier="label" data-qa-region="content">${escapeHtml(String(value))}</text>`;
+  const text = (key, x, y, value, anchor = "middle", fill = tokens.colors.text) => `<text data-chart-key="${key}" x="${coordinate(x)}" y="${coordinate(y)}" text-anchor="${anchor}" fill="${escapeHtml(fill)}" font-size="18" data-pptx-id="${id}-label-${++serial}" data-pptx-kind="text" data-type-tier="label" data-qa-region="content">${escapeHtml(String(value))}</text>`;
   const line = (x1, y1, x2, y2, stroke = tokens.colors.border) => `<line x1="${coordinate(x1)}" y1="${coordinate(y1)}" x2="${coordinate(x2)}" y2="${coordinate(y2)}" stroke="${escapeHtml(stroke)}" stroke-width="1"/>`;
   const rect = (x, y, w, h, color, value) => `<rect x="${coordinate(x)}" y="${coordinate(y)}" width="${coordinate(Math.max(0, w))}" height="${coordinate(Math.max(0, h))}" fill="${escapeHtml(color)}" data-value="${value}"/>`;
   const parts = [];
   if (chart.kind === "kpiGroup") {
     let index = 0;
-    rows.forEach(row => row.values.forEach((value, seriesIndex) => {
+    rows.forEach((row, i) => row.values.forEach((value, seriesIndex) => {
       const x = 30 + (index % 3) * 290;
       const y = 60 + Math.floor(index / 3) * 100;
       const label = names.length > 1 ? `${row.label} / ${names[seriesIndex]}` : row.label;
-      parts.push(text(x, y, label, "start"), text(x, y + 32, value, "start", palette[seriesIndex]));
+      parts.push(text(`kpi-${i}-${seriesIndex}`, x, y, label, "start"), text(`value-${i}-${seriesIndex}`, x, y + 32, value, "start", palette[seriesIndex]));
       index++;
     }));
   } else {
     const horizontal = chart.kind === "horizontalBar";
-    for (const tick of ticks) {
+    for (const [i, tick] of ticks.entries()) {
       parts.push(horizontal ? line(sx(tick), plot.y, sx(tick), plot.y + plot.h) : line(plot.x, sy(tick), plot.x + plot.w, sy(tick)));
-      parts.push(horizontal ? text(sx(tick), plot.y + plot.h + 28, tick) : text(plot.x - 12, sy(tick) + 6, tick, "end"));
+      parts.push(horizontal ? text(`tick-${i}`, sx(tick), plot.y + plot.h + 28, tick) : text(`tick-${i}`, plot.x - 12, sy(tick) + 6, tick, "end"));
     }
     parts.push(horizontal ? line(sx(0), plot.y, sx(0), plot.y + plot.h, tokens.colors.text) : line(plot.x, sy(0), plot.x + plot.w, sy(0), tokens.colors.text));
     if (["line", "area", "sparkline"].includes(chart.kind)) {
@@ -76,10 +78,10 @@ export function renderChartPreview(chart, tokens, id) {
         if (chart.kind === "area") parts.push(`<path d="M${points[0][0]} ${sy(0)} ${path.replace(/^M/, "L")} L${points.at(-1)[0]} ${sy(0)} Z" fill="${palette[seriesIndex]}" fill-opacity="0.22"/>`);
         parts.push(`<path d="${path}" fill="none" stroke="${palette[seriesIndex]}" stroke-width="3"/>`);
         points.forEach(([x, y], i) => {
-          parts.push(`<circle cx="${coordinate(x)}" cy="${coordinate(y)}" r="4" fill="${palette[seriesIndex]}"/>`, text(x, y - 10, rows[i].values[seriesIndex]));
+          parts.push(`<circle cx="${coordinate(x)}" cy="${coordinate(y)}" r="4" fill="${palette[seriesIndex]}"/>`, text(`value-${i}-${seriesIndex}`, x, y - 10, rows[i].values[seriesIndex]));
         });
       });
-      rows.forEach((row, i) => parts.push(text(plot.x + plot.w * (rows.length === 1 ? 0.5 : i / (rows.length - 1)), plot.y + plot.h + 30, row.label)));
+      rows.forEach((row, i) => parts.push(text(`category-${i}`, plot.x + plot.w * (rows.length === 1 ? 0.5 : i / (rows.length - 1)), plot.y + plot.h + 30, row.label)));
     } else {
       const band = (horizontal ? plot.h : plot.w) / rows.length;
       rows.forEach((row, i) => {
@@ -90,21 +92,21 @@ export function renderChartPreview(chart, tokens, id) {
           const end = start + value;
           if (value < 0) negative = end; else positive = end;
           if (horizontal) {
-            const barHeight = band * 0.7 / names.length;
-            const y = plot.y + i * band + band * 0.15 + j * barHeight;
+            const barHeight = band * bandFill / names.length;
+            const y = plot.y + i * band + band * (1 - bandFill) / 2 + j * barHeight;
             parts.push(rect(Math.min(sx(start), sx(end)), y, Math.abs(sx(end) - sx(start)), barHeight, palette[j], value));
-            parts.push(text(sx(end) + (value < 0 ? -8 : 8), y + barHeight / 2 + 6, value, value < 0 ? "end" : "start"));
+            parts.push(text(`value-${i}-${j}`, sx(end) + (value < 0 ? -8 : 8), y + barHeight / 2 + 6, value, value < 0 ? "end" : "start"));
           } else {
-            const w = band * 0.7 / (stacked ? 1 : names.length);
-            const x = plot.x + i * band + band * 0.15 + (stacked ? 0 : j * w);
+            const w = band * bandFill / (stacked ? 1 : names.length);
+            const x = plot.x + i * band + band * (1 - bandFill) / 2 + (stacked ? 0 : j * w);
             parts.push(rect(x, Math.min(sy(start), sy(end)), w, Math.abs(sy(end) - sy(start)), palette[j], value));
-            parts.push(text(x + w / 2, stacked ? (sy(start) + sy(end)) / 2 + 6 : sy(end) + (value < 0 ? 20 : -8), value));
+            parts.push(text(`value-${i}-${j}`, x + w / 2, stacked ? (sy(start) + sy(end)) / 2 + 6 : sy(end) + (value < 0 ? 20 : -8), value));
           }
         });
-        parts.push(horizontal ? text(plot.x - 12, plot.y + (i + 0.5) * band + 6, row.label, "end") : text(plot.x + (i + 0.5) * band, plot.y + plot.h + 30, row.label));
+        parts.push(horizontal ? text(`category-${i}`, plot.x - 12, plot.y + (i + 0.5) * band + 6, row.label, "end") : text(`category-${i}`, plot.x + (i + 0.5) * band, plot.y + plot.h + 30, row.label));
       });
     }
-    if (names.length > 1) names.forEach((name, i) => parts.push(text(30 + i * 145, height - 18, name, "start", palette[i])));
+    if (names.length > 1) names.forEach((name, i) => parts.push(text(`legend-${i}`, 30 + i * 145, height - 18, name, "start", palette[i])));
   }
   return { ...model, html: `<svg viewBox="0 0 ${width} ${height}" width="100%" height="100%" role="img" aria-label="${escapeHtml(rows.map((r) => `${r.label}: ${r.values.join(", ")}`).join("; "))}" style="font-family:${escapeHtml(tokens.fonts.body)}">${parts.join("")}</svg>` };
 }

@@ -572,7 +572,7 @@ function updateReplicaCoverage(manifest, slideIndex, elementId) {
 }
 
 export function injectNativeCharts(html, manifest, measurements) {
-  const root = parse(html);
+  const root = typeof html === "string" ? parse(html) : html;
   const conversions = [];
   for (const node of root.querySelectorAll("[data-pptx-chart]")) {
     const id = node.getAttribute("data-pptx-id")
@@ -639,7 +639,7 @@ export function injectNativeCharts(html, manifest, measurements) {
 }
 
 export function suppressNativeChartDescendants(html, manifest, measurements) {
-  const root = parse(html);
+  const root = typeof html === "string" ? parse(html) : html;
   const suppressions = [];
   for (const node of root.querySelectorAll("[data-pptx-chart]")) {
     const chartId = node.getAttribute("data-pptx-id") ?? node.getAttribute("data-id") ?? node.id;
@@ -1960,11 +1960,18 @@ export async function runConversion(inputPath, outputPath, options = {}) {
       ? { ...design, name: "Presentation Package", tokens: protocolDesignTokens }
       : design;
     const manifestPath = join(outputDir, "deck.manifest.json");
+    let chartConversions, chartDescendantSuppressions, sourceRoot, sourceHtml;
     const converted = await writeManifestFromHtml(
       prepared.browserHtmlPath,
       manifestPath,
       {
         measurements,
+        materializeCharts(root, manifest, html) {
+          sourceRoot = root;
+          sourceHtml = html;
+          chartConversions = injectNativeCharts(root, manifest, measurements);
+          chartDescendantSuppressions = suppressNativeChartDescendants(root, manifest, measurements);
+        },
         designSystem: "business-neutral",
         designMode: "replica",
         replicaSourcePath: input.htmlPath,
@@ -1992,9 +1999,6 @@ export async function runConversion(inputPath, outputPath, options = {}) {
       manifest,
       measurements
     );
-    const sourceHtml = await readFile(prepared.browserHtmlPath, "utf8");
-    const chartConversions = injectNativeCharts(sourceHtml, manifest, measurements);
-    const chartDescendantSuppressions = suppressNativeChartDescendants(sourceHtml, manifest, measurements);
     const localizedAssets = await localizeManifestAssets(manifest, input, outputDir);
     const fallbacks = await applyLocalizedFallbacks(
       prepared.browserHtmlPath,
@@ -2007,7 +2011,7 @@ export async function runConversion(inputPath, outputPath, options = {}) {
     // mutate the final paint list. Reconcile explicit groups from the source
     // DOM now so generated layers and the injected native chart are grouped
     // in their final contiguous order before rendering/auditing.
-    reconcileExplicitGroups(parse(sourceHtml), manifest, measurements);
+    reconcileExplicitGroups(sourceRoot, manifest, measurements);
     assertNoFullSlideRaster(manifest, fallbacks);
 
     const fontCatalog = await createFontMetricsCatalog();

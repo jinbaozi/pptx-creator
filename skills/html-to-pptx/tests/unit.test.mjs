@@ -1130,3 +1130,34 @@ it('distinguishes geometric chart editing from native workbook semantics',()=>{
  expect(result.contentSemanticEditabilityCoverage).toBe(.6);
  expect(result.perSlide[0].content.representations.geometricChartCount).toBe(1);
 });
+
+describe("inline chart coverage after native conversion", () => {
+  const chart = {
+    id: "sales", type: "chart", kind: "groupedBar", renderMode: "native",
+    data: [{ label: "Q1", series: { A: -10, B: 20 } }], x: 1, y: 1, w: 10, h: 4,
+    style: { valAxisMinVal: -20, valAxisMaxVal: 20, valAxisMajorUnit: 10,
+      previewPlot: { width: 900, height: 480, x: 82, y: 44, w: 750, h: 340, bandFill: 0.7 } }
+  };
+  it("binds each visible label to its own chart, including signs, category, tick and series", () => {
+    const check = (text, emitted = chart) => {
+      const root = parse(`<section><div data-pptx-id="sales" data-pptx-chart="{}">
+        <svg><text data-chart-key="category-0">Q1</text><text data-chart-key="tick-4">20</text>
+        <text data-chart-key="legend-0">A</text><text data-chart-key="value-0-0">${text}</text></svg>
+        </div><p>10 20</p></section>`);
+      return measureContentCoverage(root.querySelectorAll("section"), [{ elements: [emitted, { type: "text", text: "10 20" }] }]);
+    };
+    expect(check("-10")).toEqual({ sourceBlocks: 5, coveredBlocks: 5, ratio: 1, missing: [] });
+    expect(check("10").missing).toEqual(["10"]);
+    expect(check("20").missing).toEqual(["20"]);
+    expect(check("-10", { ...chart, id: "other" }).missing).toHaveLength(4);
+    expect(check("-10", { ...chart, style: { ...chart.style, showValues: false } }).missing).toEqual(["-10"]);
+  });
+  it("accounts for letterboxing and category gaps and rejects out-of-bounds plots", () => {
+    const { layout, barGapWidthPct } = nativeChartSpec(chart).options;
+    expect(layout.x).toBeCloseTo((1.25 + 82 / 120) / 10, 6);
+    expect(layout.h).toBeCloseTo(340 / 480, 6);
+    expect(barGapWidthPct).toBe(86);
+    const bad = { ...chart, style: { ...chart.style, previewPlot: { ...chart.style.previewPlot, x: 200 } } };
+    expect(() => nativeChartSpec(bad)).toThrow(/geometry/);
+  });
+});

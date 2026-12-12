@@ -484,6 +484,26 @@ export function validateNativeChartData(element) {
   return series;
 }
 
+// Map the inline SVG's centred "meet" viewport into DrawingML's inner plot
+// rectangle. The native bar gap is a fraction of one bar, not of a category.
+function previewLayout(element, style, seriesCount) {
+  const p = style.previewPlot;
+  if (p === undefined) return {};
+  const { width, height, x, y, w, h, bandFill } = p ?? {};
+  if (![width, height, x, y, w, h, bandFill, element.w, element.h].every(Number.isFinite)
+    || x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > width || y + h > height
+    || element.w <= 0 || element.h <= 0 || bandFill <= 0 || bandFill > 1) throw Error("Invalid chart preview geometry");
+  const sx = element.w / width, sy = element.h / height;
+  const scale = Math.min(sx, sy);
+  const dx = scale / element.w, dy = scale / element.h;
+  const bars = element.kind === "stackedBar" ? 1 : seriesCount;
+  return {
+    layout: { x: (1 - width * dx) / 2 + x * dx, y: (1 - height * dy) / 2 + y * dy, w: w * dx, h: h * dy },
+    legendPos: "b", barGapWidthPct: Math.round(100 * bars * (1 - bandFill) / bandFill),
+    ...(style.fontFamily ? { dataLabelFormatFontFace: String(style.fontFamily) } : {})
+  };
+}
+
 export function nativeChartSpec(element, designTokens = {}) {
   if (!element || element.type !== "chart" || !isNativeChartElement(element)) return null;
   const style = resolveDesignValue(element.style ?? {}, designTokens);
@@ -497,6 +517,7 @@ export function nativeChartSpec(element, designTokens = {}) {
     h: element.h,
     ...(element.id ? { objectName: element.id } : {}),
     ...(palette.length > 0 ? { chartColors: palette } : {}),
+    ...previewLayout(element, style, seriesData.length),
     showLegend: style.showLegend !== false,
     showValue: style.showValues !== false,
     ...Object.fromEntries(["valAxisMinVal", "valAxisMaxVal", "valAxisMajorUnit"].filter((key) => Number.isFinite(style[key])).map((key) => [key, style[key]])),
