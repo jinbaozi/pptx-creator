@@ -215,6 +215,7 @@ class AnalysisTest(unittest.TestCase):
 class OrderedPageTests(unittest.TestCase):
     def test_pool_keeps_input_order_and_preserves_failure_code(self):
         from concurrent.futures import ProcessPoolExecutor
+        import analyze_images  # Use the active module after other tests have loaded isolated copies.
         ordered = analyze_images._ordered_pages
         self.assertEqual(list(ordered(abs, [-4, 9, -3, -1, 7], 2, ProcessPoolExecutor)), [4, 9, 3, 1, 7])
         with self.assertRaises(analyze_images.AnalysisError) as caught:

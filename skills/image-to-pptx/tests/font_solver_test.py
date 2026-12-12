@@ -25,6 +25,21 @@ import font_solver  # noqa: E402
 
 
 class FontSolverTest(unittest.TestCase):
+    def test_trial_reuses_only_identical_reference_ink_and_face(self):
+        compare = font_solver._trial_metrics
+        compare.cache_clear()
+        self.addCleanup(compare.cache_clear)
+        args = ("font.ttf", 0, 18, "M", 0, 22, 28, (2, 2))
+        mask = Image.new("L", (2, 2), 255)
+        pixels = mask.tobytes()
+        with patch.object(font_solver, "_render_font_mask", return_value=(mask, {})) as render:
+            first = compare("a", *args, pixels)
+            self.assertEqual(first, compare("a", *args, pixels))
+            self.assertEqual(render.call_count, 1)
+            compare("b", *args, pixels)
+            compare("a", *args, bytes([0, 255, 255, 255]))
+            self.assertEqual(render.call_count, 3)
+
     def test_digest_cache_invalidates_on_same_size_file_replacement(self):
         from os import utime
         from tempfile import TemporaryDirectory

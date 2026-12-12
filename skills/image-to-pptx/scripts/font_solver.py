@@ -772,6 +772,14 @@ def _ink_overlap(rendered, ink):
     return round(iou, 6), round(max(0, min(1, ssim)), 6)
 
 
+@lru_cache(maxsize=192)
+def _trial_metrics(digest, path, face_index, size, text, spacing, height, width, ink_size, pixels):
+    """Cache only immutable raster observations, never per-object fitting decisions."""
+    ink = Image.frombytes("L", ink_size, pixels)
+    mask, metrics = _render_font_mask(path, size, text, spacing, height, width, face_index=face_index)
+    return metrics, _ink_overlap(mask, ink)
+
+
 def font_candidate_score(metrics: dict[str, float]) -> float:
     """Return a higher-is-better score used by both solver and tests."""
 
@@ -1007,6 +1015,10 @@ def solve_text_style(
     attempted = 0
     deferred = 0
     ink = target_mask.crop(target_bbox)
+    # At most 6 MiB of reference masks per worker. Each trial still consumes
+    # its normal budget and checks the current face identity and glyphs.
+    compare = _trial_metrics if ink.width * ink.height <= 32768 else _trial_metrics.__wrapped__
+    pixels = ink.tobytes()
     requirement = (tier_requirements or {}).get(tier, {})
     coverage_text = str(requirement.get("requiredText") or text)
     for family_index, (size, requested_weight, spacing, line_height_pt, width_scale) in combinations:
@@ -1030,11 +1042,13 @@ def solve_text_style(
         attempted += 1
         state["evaluated"] += 1
         try:
-            rendered, render_metrics = _render_font_mask(face["pathEvidence"], size, text, spacing, line_height_pt, box_width_px, face_index=int(face.get("faceIndex", 0)))
+            render_metrics, (iou, similarity) = compare(
+                face["pathDigest"], face["pathEvidence"], int(face.get("faceIndex", 0)),
+                size, text, spacing, line_height_pt, box_width_px, ink.size, pixels)
+
         except (OSError, ValueError) as error:
             deferred += 1
             continue
-        iou, similarity = _ink_overlap(rendered, ink)
         actual_weight = int(face["os2WeightClass"])
         metrics = {
             "inkBboxIou": round(iou, 6),
@@ -1065,7 +1079,7 @@ def solve_text_style(
                 "missingGlyphs": [],
                 "metrics": metrics,
                 "score": font_candidate_score(metrics),
-                "renderMetrics": render_metrics,
+                "renderMetrics": copy.deepcopy(render_metrics),
             }
         )
     if not candidates:
