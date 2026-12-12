@@ -26,6 +26,11 @@
     "package-lock.json",
     "schemas/presentation-package.schema.json",
     "layout-archetypes/registry.json",
+    "schemas/slide-ir.schema.json",
+    "scripts/core/ir/geometry.mjs",
+    "scripts/core/ir/repair.mjs",
+    "scripts/core/ir/snapshot.mjs",
+    "scripts/core/ir/value.mjs",
     "scripts/validate-presentation-package.mjs",
     "scripts/run-pipeline.mjs"
   ],

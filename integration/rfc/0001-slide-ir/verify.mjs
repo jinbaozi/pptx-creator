@@ -2,13 +2,12 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import Ajv from "ajv/dist/2020.js";
+import { snapshot as check } from "../../../skills/text-to-html/scripts/core/ir/snapshot.mjs";
 
 const read = name => readFileSync(new URL(name, import.meta.url), "utf8");
 const load = name => JSON.parse(read(name));
 const schemaFile = "../../../skills/text-to-html/schemas/slide-ir.schema.json";
 const schema = load(schemaFile);
-const validate = new Ajv({ strict: true, validateSchema: true }).compile(schema);
 const policy = load("writing-policy.json");
 const budget = load("budget.json");
 const hash = data => createHash("sha256").update(data).digest("hex");
@@ -62,74 +61,6 @@ for (const [key, theme] of Object.entries(themes)) {
   }
 }
 
-// Exercise selected cross-field rules separately from structural validation.
-function check(ir) {
-  if (!validate(ir)) throw Error("schema " + validate.errors[0].instancePath);
-  const ids = new Set();
-  function add(id) {
-    assert(!ids.has(id), "duplicate");
-    ids.add(id);
-  }
-  for (const asset of Object.values(ir.assets)) assert(Object.hasOwn(ir.sources, asset.sourceRef), "source");
-  for (const style of Object.values(ir.theme.styles)) {
-    if (ir.phase === "resolved") assert(Object.hasOwn(ir.faces, style.faceRef), "face");
-    if (style.color.token) assert(Object.hasOwn(ir.theme.colors, style.color.token), "token");
-  }
-  const { width, height, grid } = ir.canvas;
-  for (const slide of ir.slides) {
-    add(slide.id);
-    const pageIds = new Set();
-    function visit(siblings) {
-      const local = new Set(siblings.map(n => n.id));
-      for (const node of siblings) {
-        add(node.id);
-        pageIds.add(node.id);
-        for (const id of node.sourceRefs) assert(Object.hasOwn(ir.sources, id), "source");
-        const g = node.placement.grid;
-        if (g) assert(g.column + g.span - 1 <= grid.columns, "grid");
-        const c = node.content;
-        if (c.kind === "group") visit(c.children);
-        if (c.kind === "connector") for (const p of [c.from, c.to]) {
-          if (p.nodeRef) assert(local.has(p.nodeRef) && p.nodeRef !== node.id, "port");
-        }
-        if (c.kind === "table") {
-          const cells = new Set();
-          for (const cell of c.cells) {
-            for (let r = cell.row; r < cell.row + (cell.rowSpan ?? 1); r++)
-              for (let col = cell.column; col < cell.column + (cell.colSpan ?? 1); col++) {
-                const key = [r, col].join(",");
-                assert(r < c.heightsPx.length && col < c.widthsPx.length && !cells.has(key), "table");
-                cells.add(key);
-              }
-          }
-          assert.equal(cells.size, c.widthsPx.length * c.heightsPx.length, "table");
-        }
-        if (c.kind === "chart") {
-          const source = ir.sources[c.sourceRef];
-          assert(source?.type === "data" && source.sha256 === c.dataSha256 && node.sourceRefs.includes(c.sourceRef), "data");
-          for (const series of c.series) assert.equal(series.values.length, c.categories.length, "series");
-          // The fixture uses canonical sorted keys and integral JSON values.
-          assert.equal(hash(JSON.stringify({categories:c.categories, series:c.series})), c.dataSha256, "digest");
-        }
-        for (const para of c.paragraphs ?? c.cells?.flatMap(cell => cell.paragraphs) ?? []) {
-          for (const run of para.runs) assert(Object.hasOwn(ir.theme.styles, run.styleRef), "text style");
-        }
-        if (c.kind === "fragment") assert.equal(node.output?.mode, "local-raster", "fragment");
-        if (node.output?.mode === "local-raster") {
-          const f = node.output.fallback;
-          assert(Object.hasOwn(ir.assets, f.assetRef), "asset");
-          assert(f.region.w * f.region.h < width * height, "whole slide");
-        }
-        if (node.anchor === "left" && node.evidence?.ocr && node.placement.box) {
-          assert(Math.abs(node.placement.box.x - node.evidence.observedBox.x) <= 0.5, "anchor");
-        }
-      }
-    }
-    visit(slide.nodes);
-    if (slide.focusRef) assert(pageIds.has(slide.focusRef), "focus");
-    for (const m of slide.motions ?? []) assert(pageIds.has(m.targetRef), "motion");
-  }
-}
 const examples = ["text", "html", "image"].map(k => load("examples/" + k + ".json"));
 for (const doc of examples) check(doc);
 const negatives = [

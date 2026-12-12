@@ -42,13 +42,17 @@ try {
         import {readFileSync} from 'node:fs';
         import {resolve} from 'node:path';
         import {createRequire} from 'node:module';
-        import Ajv from 'ajv/dist/2020.js';
+        import { snapshot } from './scripts/core/ir/snapshot.mjs';
+        import { repairText } from './scripts/core/ir/repair.mjs';
         const require = createRequire(import.meta.url);
         if (!require.resolve('ajv').startsWith(resolve('node_modules')+'/')) throw Error('non-local Ajv');
-        const validate = new Ajv({strict:true}).compile(JSON.parse(readFileSync('schemas/slide-ir.schema.json','utf8')));
-        for (const d of JSON.parse(readFileSync(0,'utf8'))) if (!validate(d)) throw Error(JSON.stringify(validate.errors));
+        if (typeof repairText !== "function") throw Error("missing repair module");
+        for (const d of JSON.parse(readFileSync(0,'utf8'))) {
+          if (snapshot(d).sha256 !== snapshot(JSON.stringify(d)).sha256) throw Error("unstable IR");
+        }
       `], { cwd, env, input: JSON.stringify(input) });
-      console.log(skillName, archiveSha256, "byte-identical builds, isolated Ajv, 3/3 fixtures");
+      execFileSync("npm", ["run", "test:unit"], { cwd, env, stdio: "inherit" });
+      console.log(skillName, archiveSha256, "byte-identical builds, isolated core, unit tests, 3/3 fixtures");
     } finally {
       await rm(cwd, { recursive:true, force:true });
     }

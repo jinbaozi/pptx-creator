@@ -11,6 +11,64 @@
       "language": "json",
       "dependencies": [],
       "sha256": "7781a78f95460179d3d7fe990d5e390f4fca822bb2c783f9c1c09f235411f9e5"
+    },
+    {
+      "owner": "text-to-html",
+      "path": "scripts/core/ir/value.mjs",
+      "consumers": [
+        "html-to-pptx",
+        "image-to-pptx"
+      ],
+      "language": "mjs",
+      "dependencies": [
+        "node:crypto"
+      ],
+      "sha256": "03d1eace7abb9a83199ee889c35ef2c219c55d377186929add34ccaecff498b8"
+    },
+    {
+      "owner": "text-to-html",
+      "path": "scripts/core/ir/geometry.mjs",
+      "consumers": [
+        "html-to-pptx",
+        "image-to-pptx"
+      ],
+      "language": "mjs",
+      "dependencies": [
+        "./value.mjs"
+      ],
+      "sha256": "b1594cb47c6a68b9ed184820d0159dd3e348dd4d1e345b247a752a77822b1911"
+    },
+    {
+      "owner": "text-to-html",
+      "path": "scripts/core/ir/snapshot.mjs",
+      "consumers": [
+        "html-to-pptx",
+        "image-to-pptx"
+      ],
+      "language": "mjs",
+      "dependencies": [
+        "../../../schemas/slide-ir.schema.json",
+        "./geometry.mjs",
+        "./value.mjs",
+        "ajv/dist/2020.js",
+        "node:fs"
+      ],
+      "sha256": "b21dc0c39295bbef0be7ea81b7fa0e5618d717b583244fccfe23f8e5da1f864c"
+    },
+    {
+      "owner": "text-to-html",
+      "path": "scripts/core/ir/repair.mjs",
+      "consumers": [
+        "html-to-pptx",
+        "image-to-pptx"
+      ],
+      "language": "mjs",
+      "dependencies": [
+        "./geometry.mjs",
+        "./snapshot.mjs",
+        "./value.mjs"
+      ],
+      "sha256": "1e666bf393b40724b7ae49889f02014bde6dfb5edcf69bcb27dfb73ec65df87b"
     }
   ]
 }

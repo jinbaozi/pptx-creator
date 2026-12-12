@@ -1,6 +1,6 @@
 // Development and CI only. Skills never execute this code.
 import { createHash, randomUUID } from "node:crypto";
-import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join, dirname, posix } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { init, parse } from "es-module-lexer";
@@ -92,6 +92,15 @@ export async function checkSourceCopies(root, { write = false } = {}) {
   }
 
   if (!records.has(schema)) fail("missing IR schema", manifest);
+  for (const name of SKILL_NAMES) {
+    const irDir = join(root, "skills", name, "scripts/core/ir");
+    if (lstatSync(irDir, { throwIfNoEntry: false })) {
+      for (const file of readdirSync(irDir, { withFileTypes: true })) {
+        const ref = posix.join("scripts/core/ir", file.name);
+        if (!file.isFile() || !records.has(ref)) fail("untracked IR file", file.name);
+      }
+    }
+  }
   const active = new Set(), checked = new Set();
   function visit(path) {
     if (checked.has(path)) return;

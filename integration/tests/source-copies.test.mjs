@@ -75,3 +75,8 @@ it.each([
   manifest(record(core, deps));
   await expect(sync()).rejects.toThrow(error);
 });
+
+it("rejects IR modules omitted from the distribution manifest", async () => {
+  write(path(last, core), "export default 0;");
+  await expect(sync()).rejects.toThrow(/untracked IR file/);
+});
