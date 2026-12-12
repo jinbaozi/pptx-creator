@@ -358,6 +358,59 @@ def ocr_lines(path: Path | Image.Image, langs: str) -> tuple[str, list[dict[str,
     return " ".join(words), lines
 
 
+def _line_words(ocr_crop: Image.Image, left: int, top: int, langs: str) -> list[dict[str, Any]]:
+    payload = pytesseract.image_to_data(
+        ocr_crop,
+        lang=langs,
+        config="--psm 7",
+        output_type=pytesseract.Output.DICT,
+    )
+    recognized_words = []
+    for index, raw in enumerate(payload.get("text", [])):
+        text = str(raw).strip()
+        if not text:
+            continue
+        try:
+            confidence = float(payload["conf"][index])
+            box = {
+                "x": left + int(payload["left"][index]),
+                "y": top + int(payload["top"][index]),
+                "w": int(payload["width"][index]),
+                "h": int(payload["height"][index]),
+            }
+        except (KeyError, TypeError, ValueError):
+            continue
+        if confidence < 0 or box["w"] <= 0 or box["h"] <= 0:
+            continue
+        recognized_words.append({"text": text, "pixelBox": box, "confidence": confidence})
+    return recognized_words
+
+
+def _split_background_retry(image, box, langs, primary):
+    """Read ink across vertical colour boundaries without supplying expected text."""
+    x, y = math.floor(box["x"]), math.floor(box["y"])
+    left, top = max(0, x - 2), max(0, y - 2)
+    right = min(image.width, math.ceil(box["x"] + box["w"]) + 2)
+    bottom = min(image.height, math.ceil(box["y"] + box["h"]) + 2)
+    if right - left < 5 or bottom - top < 5:
+        return None
+    pixels = np.asarray(image.crop((left, top, right, bottom)), dtype=np.int16)
+    # Each column has its own background estimate. Only the second OCR pass
+    # uses this contrast image; pixel and colour metrics retain the originals.
+    background = np.median(np.concatenate((pixels[:2], pixels[-2:])), axis=0)
+    if np.ptp(background, axis=0).max() < 32:
+        return None
+    contrast = np.abs(pixels - background).max(axis=2)
+    words = _line_words(Image.fromarray((255 - contrast).astype(np.uint8)), left, top, langs)
+    # Require strictly more evidence, retaining every original token in order,
+    # including punctuation, duplicate words, signs and units.
+    tokens = iter(word["text"] for word in words)
+    use = (len(words) > len(primary) and all(word["confidence"] >= 70 for word in words)
+           and all(word["text"] in tokens for word in primary))
+    return {"primary": primary, "retry": words, "used": use, "crop": [left, top, right, bottom],
+            "method": "column-contrast-psm-7"}
+
+
 def localized_ocr_lines(
     path: Path | Image.Image, expected: list[dict[str, Any]], langs: str
 ) -> list[dict[str, Any]]:
@@ -381,33 +434,15 @@ def localized_ocr_lines(
             if item.get("recognitionPass") == "red-threshold-130"
             else crop
         )
-        payload = pytesseract.image_to_data(
-            ocr_crop,
-            lang=langs,
-            config="--psm 7",
-            output_type=pytesseract.Output.DICT,
-        )
-        recognized_words = []
-        for index, raw in enumerate(payload.get("text", [])):
-            text = str(raw).strip()
-            if not text:
-                continue
-            try:
-                confidence = float(payload["conf"][index])
-                box = {
-                    "x": left + int(payload["left"][index]),
-                    "y": top + int(payload["top"][index]),
-                    "w": int(payload["width"][index]),
-                    "h": int(payload["height"][index]),
-                }
-            except (KeyError, TypeError, ValueError):
-                continue
-            if confidence < 0 or box["w"] <= 0 or box["h"] <= 0:
-                continue
-            recognized_words.append({"text": text, "pixelBox": box})
+        recognized_words = _line_words(ocr_crop, left, top, langs)
         expected_word_count = max(1, len(str(item.get("text", "")).split()))
+        retry = None
         selected_words = recognized_words
-        if recognized_words:
+        if expected_word_count > 1 and len(recognized_words) < expected_word_count:
+            retry = _split_background_retry(image, item["pixelBox"], langs, recognized_words)
+        if retry and retry["used"]:
+            selected_words = retry["retry"]
+        elif recognized_words:
             best: tuple[float, int, int] | None = None
             minimum_length = max(1, expected_word_count - 1)
             maximum_length = min(len(recognized_words), expected_word_count + 2)
@@ -440,6 +475,7 @@ def localized_ocr_lines(
                 **({"id": item["id"]} if "id" in item else {}),
                 "text": " ".join(words),
                 "rawText": " ".join(word["text"] for word in recognized_words),
+                **({"retry": retry} if retry else {}),
                 "pixelBox": pixel_box,
                 "recognitionPass": item.get("recognitionPass", "primary"),
             }
@@ -1477,12 +1513,17 @@ def measure(args: argparse.Namespace) -> dict[str, Any]:
             and item.get("confidence", 0) >= analysis["ocr"]["threshold"]
         ]
         regions = [
-            {"text": item["text"], "pixelBox": item.get("renderBox") or item["pixelBox"],
+            {"text": item["text"], "pixelBox": item["pixelBox"], "renderBox": item.get("renderBox"),
              "recognitionPass": item.get("recognitionPass", "primary")}
             for item in expected
         ]
         source_localized_lines, render_lines = evidence.observe(localized_ocr_lines, regions, langs, separate=True)
         localized_lines = [{**render_lines[i], "id": item["id"]} for i, item in enumerate(expected)]
+        retries = [
+            {"id": expected[i]["id"], "image": side, **line["retry"]}
+            for side, lines in (("source", source_localized_lines), ("render", render_lines))
+            for i, line in enumerate(lines) if "retry" in line
+        ]
         rendered_lines = localized_lines + global_lines
         # Text fidelity uses independent OCR of the complete source and render.
         # The analysis objects are used for region geometry only; deriving the
@@ -1605,6 +1646,7 @@ def measure(args: argparse.Namespace) -> dict[str, Any]:
                 "ocrCerLocalized": round(localized_cer, 6),
                 "ocrCerEvidence": round(evidence_cer, 6),
                 "sourceTextLocalized": source_text_localized,
+                **({"localizedOcrRetries": retries} if retries else {}),
                 "renderTextLocalized": render_text_localized,
                 "sourceTextObjectProjection": " ".join(item["text"] for item in expected),
                 "renderTextObjectProjection": " ".join(recognized),

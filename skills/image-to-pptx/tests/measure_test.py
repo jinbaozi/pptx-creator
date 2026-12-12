@@ -65,6 +65,34 @@ class MeasureTest(unittest.TestCase):
         self.assertEqual(observed, {**box, "x": 13, "y": 9})
         self.assertEqual(status["matchedPixelRatio"], 1)
 
+    def test_tight_ocr_retries_only_incomplete_lines_and_keeps_observed_text(self):
+        image = Image.new("RGB", (160, 60), "white")
+        ImageDraw.Draw(image).rectangle((50, 0, 120, 59), fill="#964E30")
+        item = {"id": "line", "text": "-15% EXPECTED", "pixelBox": {"x": 10, "y": 10, "w": 120, "h": 20},
+                "renderBox": {"x": 6, "y": 5, "w": 136, "h": 30}}
+        def result(values):
+            n = len(values)
+            return {"text": values, "conf": [92] * n, "left": [2, 46][:n], "top": [2] * n,
+                    "width": [36] * n, "height": [18] * n}
+        primary = result(["-15%"])
+        retry = result(["-15%", "ACTUAL"])
+        with patch.object(MEASURE.pytesseract, "image_to_data", side_effect=[primary, retry]) as read:
+            line, = MEASURE.localized_ocr_lines(image, [item], "eng")
+        self.assertEqual(read.call_args_list[1].args[0].size, (124, 24))
+        self.assertEqual(line["rawText"], "-15%")
+        self.assertTrue(line["retry"]["used"])
+        self.assertEqual(line["text"], "-15% ACTUAL")
+        self.assertEqual(line["pixelBox"], {"x": 10, "y": 10, "w": 80, "h": 18})
+        for other in (result(["15%", "EXPECTED"]), {**retry, "conf": [92, 30]}):
+            with patch.object(MEASURE.pytesseract, "image_to_data", side_effect=[primary, other]):
+                line, = MEASURE.localized_ocr_lines(image, [item], "eng")
+            self.assertFalse(line["retry"]["used"])
+            self.assertEqual(line["text"], "-15%")
+        with patch.object(MEASURE.pytesseract, "image_to_data", return_value=primary) as read:
+            line, = MEASURE.localized_ocr_lines(Image.new("RGB", image.size, "white"), [item], "eng")
+        self.assertNotIn("retry", line)
+        self.assertEqual(read.call_count, 1)
+
     def test_cer_charges_missing_and_extra_characters(self):
         self.assertEqual(MEASURE.cer("ABC", "ABC"), 0)
         self.assertGreater(MEASURE.cer("ABC", "AB"), 0)
