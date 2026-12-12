@@ -3118,9 +3118,9 @@ def build_analysis(args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, 
                       font_inventory=font_inventory)
     jobs = ((i, source, prepared_pages[digest]) for i, (source, digest)
             in enumerate(zip(args.images, digests), 1))
-    # A single worker reuses the complete bounded label/font caches on repeated
-    # inputs. Each occurrence still builds its own masks, plan and font records.
-    workers = min(workers, len(unique))
+    # Only recognition is shared. Each occurrence still needs its own masks,
+    # corrections and object identities, including decks with repeated sources.
+    workers = min(workers, len(args.images))
     results = _ordered_pages(analyze, jobs, workers, ProcessPoolExecutor)
     for slide, ocr, source_records, slide_runtime in results:
         if runtime is None:
