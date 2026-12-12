@@ -6,16 +6,17 @@ import { join } from "node:path";
 import JSZip from "jszip";
 import { renderPptx } from "../scripts/render_pptx.mjs";
 
-async function renderSlide(t, objects) {
+async function renderSlide(t, objects, project) {
   const dir = await mkdtemp(join(tmpdir(), "image-ink-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const input = join(dir, "analysis.json"), out = join(dir, "deck.pptx");
-  await writeFile(input, JSON.stringify({
+  const analysis = {
     version: "1.0.0", kind: "image-reconstruction-analysis",
     deck: { size: { widthPx: 960, heightPx: 540, widthIn: 10, heightIn: 5.625 } },
     slides: [{ id: "page", objects, reconstructionPlan: { selectedObjectRefs: objects.map(o => o.id) } }]
-  }));
-  await renderPptx(input, out);
+  };
+  await writeFile(input, JSON.stringify(analysis));
+  await renderPptx(input, out, null, dir, project?.(analysis));
   const zip = await JSZip.loadAsync(await readFile(out));
   return zip.file("ppt/slides/slide1.xml").async("string");
 }
@@ -72,4 +73,15 @@ test("measured outlines sit inside their bounds and separators use centered stro
   assert.deepEqual(geometry(tick), [25, 48, 0, 80]);
   assert.match(tick, /<a:ln w="19050"/);
   assert.deepEqual(geometry(slope), [24, 48, 120, 80]);
+});
+
+test("native export reads corrected objects from the projected snapshot", async (t) => {
+  const original = { id: "label", type: "text", pixelBox: { x: 24, y: 48, w: 120, h: 80 }, text: "Original" };
+  const xml = await renderSlide(t, [original], analysis => {
+    const candidate = structuredClone(analysis);
+    candidate.slides[0].objects[0].text = "Corrected";
+    return candidate;
+  });
+  assert.match(xml, /<a:t>Corrected<\/a:t>/);
+  assert.doesNotMatch(xml, /Original/);
 });

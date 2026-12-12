@@ -1165,8 +1165,8 @@ async function inspectPptx(pptxPath, analysis, typeCounts, renderPlans = null, s
   };
 }
 
-export async function renderPptx(analysisPath, outputPath, editabilityPath, packageRootOverride = null) {
-  const analysis = JSON.parse(await readFile(resolve(analysisPath), "utf8"));
+export async function renderPptx(analysisPath, outputPath, editabilityPath, packageRootOverride = null, projectedAnalysis = null) {
+  const analysis = projectedAnalysis ?? JSON.parse(await readFile(resolve(analysisPath), "utf8"));
   if (analysis.version !== "1.0.0" || analysis.kind !== "image-reconstruction-analysis") {
     throw Object.assign(new Error("unsupported analysis contract"), { code: "E_CONTRACT" });
   }
