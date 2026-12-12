@@ -85,3 +85,35 @@ test("native export reads corrected objects from the projected snapshot", async 
   assert.match(xml, /<a:t>Corrected<\/a:t>/);
   assert.doesNotMatch(xml, /Original/);
 });
+
+test("native masked images stay inside the same pixel cells without modifying their source", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "image-grid-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8z8DAwMDAxMDAwMDAAAANHQEDasKb6QAAAABJRU5ErkJggg==", "base64");
+  const out = join(dir, "deck.pptx"), asset = "sprite.png";
+  await writeFile(join(dir, asset), png);
+  const pixelBox = { x: 20, y: 40, w: 2, h: 2 };
+  const objects = [
+    { id: "masked", type: "image", maskDigest: "b".repeat(64), asset, pixelBox },
+    { id: "photo", type: "image", asset, pixelBox: { ...pixelBox, x: 80 } }
+  ];
+  const analysis = {
+    version: "1.0.0", kind: "image-reconstruction-analysis",
+    deck: { size: { widthPx: 960, heightPx: 540, widthIn: 10, heightIn: 5.625 } },
+    slides: [{ id: "page", objects, reconstructionPlan: { selectedObjectRefs: objects.map(o => o.id) } }]
+  };
+  await renderPptx(null, out, null, dir, analysis);
+  const zip = await JSZip.loadAsync(await readFile(out));
+  const xml = await zip.file("ppt/slides/slide1.xml").async("string");
+  const [measured, plain] = [...xml.slice(xml.indexOf("<p:pic>")).matchAll(/<a:off x="(\d+)" y="(\d+)"\/>\s*<a:ext cx="(\d+)" cy="(\d+)"\/>/g)]
+    .map(m => m.slice(1).map(emu => Number(emu) / 9525));
+  const [x, y, w, h] = measured;
+  assert.deepEqual([Math.floor(x), Math.floor(y), Math.ceil(x + w), Math.ceil(y + h)], [20, 40, 22, 42]);
+  assert.ok(x > 20 && x < 20.051 && y > 40 && y < 40.051);
+  assert.deepEqual(plain, [80, 40, 2, 2]);
+  assert.deepEqual(await zip.file(/^ppt\/media\/.*\.png$/)[0].async("nodebuffer"), png);
+  pixelBox.x = pixelBox.y = 0;
+  pixelBox.w = 960;
+  pixelBox.h = 540;
+  await assert.rejects(renderPptx(null, out, null, dir, analysis), { code: "E_WHOLE_SLIDE_FALLBACK" });
+});

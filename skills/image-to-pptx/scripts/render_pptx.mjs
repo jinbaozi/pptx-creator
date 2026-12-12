@@ -628,11 +628,23 @@ function addObject(slide, object, size, packageRoot, context = {}) {
       });
     }
     const source = object.asset ?? object.src ?? object.path;
-    const routeSizing = !imageSizing(object) && object.reconstructionRoute === "bounded-raster"
+    const sizing = imageSizing(object);
+    // An exact pixel crop can gain an extra row or column when Office rounds
+    // through 0.01 mm coordinates. Keep its edges just inside the source pixels.
+    // Leave the asset bytes, crop, and full-slide check untouched.
+    if (!sizing && object.maskDigest && object.pixelBox && !objectRotation(object)) {
+      const dx = 0.05 * size.widthIn / size.widthPx;
+      const dy = 0.05 * size.heightIn / size.heightPx;
+      if (target.w > 2 * dx && target.h > 2 * dy) {
+        target.x += dx;
+        target.y += dy;
+        target.w -= 2 * dx;
+        target.h -= 2 * dy;
+      }
+    }
+    const routeSizing = object.reconstructionRoute === "bounded-raster"
       ? { type: "contain" }
-      : !imageSizing(object) && object.reconstructionRoute === "native-plus-local-assets"
-        ? { type: "cover" }
-        : null;
+      : object.reconstructionRoute === "native-plus-local-assets" ? { type: "cover" } : null;
     const imageOptions = applyTransform({
       path: safeAssetPath(packageRoot, source),
       ...target,
@@ -643,7 +655,7 @@ function addObject(slide, object, size, packageRoot, context = {}) {
         : {}),
       ...(object.rounding !== undefined ? { rounding: Boolean(object.rounding) } : object.imageShape === "ellipse" ? { rounding: true } : {}),
       ...(object.shadow || object.style?.shadow ? { shadow: shadowOptions(object.shadow ?? object.style.shadow) } : {}),
-      ...(imageSizing(object) ? { sizing: imageSizing(object) } : routeSizing ? { sizing: routeSizing } : {})
+      ...((sizing || routeSizing) && { sizing: sizing ?? routeSizing })
     }, object);
     slide.addImage(imageOptions);
     return "image";
