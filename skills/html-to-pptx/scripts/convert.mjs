@@ -105,42 +105,25 @@ const PROTOCOL_FILENAMES = [
   "presentation-package.json",
   "deck-manifest.json"
 ];
-const GENERATED_TOP_LEVEL = [
-  "final.pptx",
-  "final.pptx.pending",
-  "presentation-package.json",
-  "output-manifest.json",
-  "qa-report.json",
-  "qa-report.md",
-  "editable-report.json",
-  "editable-report.md",
-  "compatibility-report.json",
-  "fallback-ledger.json",
-  "font-report.json",
-  "contract-report.json",
-  "layout-safety-report.json",
-  "pptx-geometry-report.json",
-  "structure-fidelity-report.json",
-  "source-content-audit.json",
-  "visual-comparison.json",
-  "component-comparison.json",
-  "component-regions.json",
-  "html-layout-report.json",
-  "html-mobile-report.json",
-  "failure-report.json",
-  "deck.manifest.json",
-  "layout-measurements.json",
-  "inputHints.json",
-  "deck.prepared.html",
-  "design-tokens.json",
-  "preview",
-  "visual-diff",
-  "component-diff",
-  "components",
-  "evidence",
-  "assets",
-  "design-system"
+const ATTEMPT_EVIDENCE = [
+  "slide-ir.json", "layout-safety-report.json", "pptx-geometry-report.json",
+  "structure-fidelity-report.json", "source-content-audit.json"
 ];
+const REQUIRED_OUTPUT = [
+  ...ATTEMPT_EVIDENCE,
+  "final.pptx", "deck.manifest.json", "presentation-package.json",
+  "qa-report.json", "qa-report.md", "editable-report.json", "editable-report.md",
+  "compatibility-report.json", "fallback-ledger.json", "font-report.json", "contract-report.json",
+  "visual-comparison.json", "component-regions.json", "html-layout-report.json", "html-mobile-report.json"
+];
+const GENERATED_TOP_LEVEL = new Set([
+  ...REQUIRED_OUTPUT,
+  "final.pptx.pending", "output-manifest.json", "component-comparison.json",
+  "failure-report.json", "layout-measurements.json", "inputHints.json", "deck.prepared.html",
+  "design-tokens.json", "preview", "visual-diff", "component-diff", "components",
+  "evidence", "assets", "design-system"
+]);
+
 export class HtmlToPptxError extends Error {
   constructor(code, message, details = undefined) {
     super(message);
@@ -227,6 +210,10 @@ async function readJson(path, code = "E_JSON") {
   } catch (error) {
     fail(code, `cannot read JSON ${path}: ${error.message}`);
   }
+}
+
+function writeJson(path, data) {
+  return writeFile(path, JSON.stringify(data, null, 2) + "\n", "utf8");
 }
 
 async function packageInput(packagePath) {
@@ -363,12 +350,13 @@ async function prepareOutput(outputDir, overwrite) {
     if (error.code !== "ENOENT") throw error;
     await mkdir(output, { recursive: true });
   }
-  await assertNoOutputSymlinks(output);
+  if (entries.length) await collectOutputFiles(output);
   if (entries.length > 0 && !overwrite) {
     fail("E_OUTPUT_EXISTS", `output directory is not empty; pass --overwrite to replace generated artifacts: ${output}`);
   }
   if (overwrite) {
-    for (const name of GENERATED_TOP_LEVEL) {
+    for (const name of entries) {
+      if (!GENERATED_TOP_LEVEL.has(name)) continue;
       await rm(join(output, name), { recursive: true, force: true });
     }
     const residual = await readdir(output);
@@ -376,19 +364,7 @@ async function prepareOutput(outputDir, overwrite) {
       fail("E_OUTPUT_STALE", `output contains unrecognized residual entries after overwrite cleanup: ${residual.join(", ")}`);
     }
   }
-  await mkdir(output, { recursive: true });
   return output;
-}
-
-async function assertNoOutputSymlinks(outputDir, currentDir = outputDir) {
-  for (const entry of await readdir(currentDir, { withFileTypes: true })) {
-    const path = join(currentDir, entry.name);
-    const relativePath = relative(outputDir, path).replaceAll("\\", "/");
-    if (entry.isSymbolicLink()) {
-      fail("E_OUTPUT_SYMLINK", `output contains an unsupported symbolic link: ${relativePath}`);
-    }
-    if (entry.isDirectory()) await assertNoOutputSymlinks(outputDir, path);
-  }
 }
 
 function remoteAssetUrls(html) {
@@ -1540,7 +1516,7 @@ async function materializeProtocolDesignTokens(input, outputDir) {
     }
     await copyFile(source, target);
   } else {
-    await writeFile(target, `${JSON.stringify(tokens, null, 2)}\n`, "utf8");
+    await writeJson(target, tokens);
   }
   return "design-tokens.json";
 }
@@ -1926,8 +1902,8 @@ async function writeFailure(outputDir, error, context = {}) {
     "qa-report.md"
   ].map((name) => rm(join(outputDir, name), { recursive: true, force: true }).catch(() => {})));
   await Promise.all([
-    writeFile(join(outputDir, "failure-report.json"), `${JSON.stringify(report, null, 2)}\n`, "utf8"),
-    writeFile(join(outputDir, "qa-report.json"), `${JSON.stringify(failedQa, null, 2)}\n`, "utf8"),
+    writeJson(join(outputDir, "failure-report.json"), report),
+    writeJson(join(outputDir, "qa-report.json"), failedQa),
     writeFile(join(outputDir, "qa-report.md"), failureQaMarkdown(report), "utf8")
   ].map((operation) => operation.catch(() => {})));
   return report;
@@ -1935,7 +1911,7 @@ async function writeFailure(outputDir, error, context = {}) {
 
 export async function discardPublishedArtifacts(outputDir) {
   const removed = [];
-  for (const name of ["final.pptx", "final.pptx.pending", "presentation-package.json", "output-manifest.json", "structure-fidelity-report.json"]) {
+  for (const name of ["final.pptx", "final.pptx.pending", "presentation-package.json", "output-manifest.json", "structure-fidelity-report.json", "slide-ir.json"]) {
     const path = join(outputDir, name);
     try {
       await lstat(path);
@@ -1998,11 +1974,7 @@ export async function runConversion(inputPath, outputPath, options = {}) {
       screenshots: true,
       outputDir: sourceEvidenceDir
     });
-    await writeFile(
-      join(outputDir, "html-layout-report.json"),
-      `${JSON.stringify(htmlLayout, null, 2)}\n`,
-      "utf8"
-    );
+    await writeJson(join(outputDir, "html-layout-report.json"), htmlLayout);
     if (htmlLayout.summary.criticalCount > 0) {
       fail(
         "E_HTML_LAYOUT",
@@ -2019,14 +1991,10 @@ export async function runConversion(inputPath, outputPath, options = {}) {
       profile: "replica",
       screenshots: false
     });
-    await writeFile(
-      join(outputDir, "html-mobile-report.json"),
-      `${JSON.stringify(mobileLayout, null, 2)}\n`,
-      "utf8"
-    );
+    await writeJson(join(outputDir, "html-mobile-report.json"), mobileLayout);
 
     const measurementsPath = join(outputDir, "layout-measurements.json");
-    await writeFile(measurementsPath, JSON.stringify(measurements, null, 2) + "\n");
+    await writeJson(measurementsPath, measurements);
     if (measurements.elements.length === 0) {
       fail("E_HTML_EMPTY", "browser measurement found no visible convertible elements");
     }
@@ -2109,22 +2077,14 @@ export async function runConversion(inputPath, outputPath, options = {}) {
       substitutions: materializedFonts.substitutions,
       metricsSource: fontCatalog.source
     };
-    await writeFile(
-      join(outputDir, "font-report.json"),
-      `${JSON.stringify(fontReport, null, 2)}\n`,
-      "utf8"
-    );
+    await writeJson(join(outputDir, "font-report.json"), fontReport);
 
     const irContext = { measurements, localizedAssets, fallbacks, fontCatalog, tokens: effectiveDesign.tokens, files: new Map() };
     validateManifestContract(manifest, outputDir);
     let candidate = htmlSnapshot(manifest, irContext);
     manifest = projectPptx(candidate, manifest);
     const contract = validateManifestContract(manifest, outputDir);
-    await writeFile(
-      join(outputDir, "contract-report.json"),
-      `${JSON.stringify(contract, null, 2)}\n`,
-      "utf8"
-    );
+    await writeJson(join(outputDir, "contract-report.json"), contract);
     const fallbackCoverage = calculateEditabilityCoverage({ manifest, fallbacks });
     const componentRegions = buildComponentRegions({
       html: sourceRoot,
@@ -2133,27 +2093,22 @@ export async function runConversion(inputPath, outputPath, options = {}) {
       riskOnly: qualityProfile.componentSelection === "risk"
     });
     const componentRegionsPath = join(outputDir, "component-regions.json");
-    await writeFile(componentRegionsPath, `${JSON.stringify(componentRegions, null, 2)}\n`, "utf8");
-    await writeFile(
-      join(outputDir, "fallback-ledger.json"),
-      `${JSON.stringify({
-        version: EDITABILITY_COVERAGE_VERSION,
-        fullSlideRasterForbidden: true,
-        nativeObjectCoverage: fallbackCoverage.nativeObjectCoverage,
-        /** @deprecated Use nativeObjectCoverage. */
-        nativeCoverage: fallbackCoverage.nativeObjectCoverage,
-        semanticEditabilityCoverage: fallbackCoverage.semanticEditabilityCoverage,
-        entries: fallbacks
-      }, null, 2)}\n`,
-      "utf8"
-    );
+    await writeJson(componentRegionsPath, componentRegions);
+    await writeJson(join(outputDir, "fallback-ledger.json"), {
+      version: EDITABILITY_COVERAGE_VERSION,
+      fullSlideRasterForbidden: true,
+      nativeObjectCoverage: fallbackCoverage.nativeObjectCoverage,
+      nativeCoverage: fallbackCoverage.nativeObjectCoverage,
+      semanticEditabilityCoverage: fallbackCoverage.semanticEditabilityCoverage,
+      entries: fallbacks
+    });
 
     const attempts = [];
     let success = null;
     for (let attempt = 0; attempt <= effectiveOptions.maxRepairAttempts; attempt += 1) {
       const attemptDir = join(outputDir, "evidence", `attempt-${attempt}`);
       await mkdir(attemptDir, { recursive: true });
-      await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+      await writeJson(manifestPath, manifest);
       const irReport = {
         phase: candidate.ir.phase, sha256: candidate.sha256, revision: candidate.ir.meta.revision,
         missingFaces: candidate.missing, objects: candidate.bindings.size
@@ -2167,11 +2122,7 @@ export async function runConversion(inputPath, outputPath, options = {}) {
         fontCatalog
       });
       const layoutWire = formatReport(layout, { deckSize: manifest.deck.size });
-      await writeFile(
-        join(attemptDir, "layout-safety-report.json"),
-        `${JSON.stringify(layoutWire, null, 2)}\n`,
-        "utf8"
-      );
+      await writeJson(join(attemptDir, "layout-safety-report.json"), layoutWire);
       const candidatePath = join(attemptDir, "candidate.pptx");
       const rendered = await runNode(
         "render-pptx.mjs",
@@ -2185,23 +2136,15 @@ export async function runConversion(inputPath, outputPath, options = {}) {
         requireOrder: true,
         baseDir: outputDir
       }, pptxEvidence);
-      await writeFile(
-        join(attemptDir, "pptx-geometry-report.json"),
-        `${JSON.stringify(geometry, null, 2)}\n`,
-        "utf8"
-      );
+      await writeJson(join(attemptDir, "pptx-geometry-report.json"), geometry);
       const structureFidelity = await auditStructureFidelity({
         manifest,
         manifestPath,
         pptxPath: candidatePath
       }, pptxEvidence);
-      await writeFile(
-        join(attemptDir, "structure-fidelity-report.json"),
-        `${JSON.stringify(structureFidelity, null, 2)}\n`,
-        "utf8"
-      );
+      await writeJson(join(attemptDir, "structure-fidelity-report.json"), structureFidelity);
       const sourceContent = await auditSourceContent({ measurements, manifest, pptxPath: candidatePath, sourceRoot }, pptxEvidence);
-      await writeFile(join(attemptDir, "source-content-audit.json"), JSON.stringify(sourceContent,null,2)+"\n");
+      await writeJson(join(attemptDir, "source-content-audit.json"), sourceContent);
       const renderDir = join(attemptDir, "render");
       const preview = await renderPreview(candidatePath, renderDir);
       const sourceScreenshots = join(sourceEvidenceDir, "html-preview");
@@ -2270,7 +2213,6 @@ export async function runConversion(inputPath, outputPath, options = {}) {
           candidatePath,
           renderDir,
           layout,
-          layoutWire,
           geometry,
           structureFidelity,
           sourceContent,
@@ -2300,34 +2242,13 @@ export async function runConversion(inputPath, outputPath, options = {}) {
       );
     }
 
-    await copyFile(join(outputDir, "evidence", "attempt-" + success.attempt, "slide-ir.json"), join(outputDir, "slide-ir.json"));
-    await writeFile(
-      join(outputDir, "layout-safety-report.json"),
-      `${JSON.stringify(success.layoutWire, null, 2)}\n`,
-      "utf8"
-    );
-    await writeFile(
-      join(outputDir, "pptx-geometry-report.json"),
-      `${JSON.stringify(success.geometry, null, 2)}\n`,
-      "utf8"
-    );
-    await writeFile(
-      join(outputDir, "structure-fidelity-report.json"),
-      `${JSON.stringify(success.structureFidelity, null, 2)}\n`,
-      "utf8"
-    );
-    await writeFile(join(outputDir,"source-content-audit.json"),JSON.stringify(success.sourceContent,null,2)+"\n");
-    await writeFile(
-      join(outputDir, "visual-comparison.json"),
-      `${JSON.stringify(success.visual, null, 2)}\n`,
-      "utf8"
-    );
+    // Publish exactly the evidence whose hashes and checks were accepted.
+    for (const name of ATTEMPT_EVIDENCE) {
+      await copyFile(join(dirname(success.candidatePath), name), join(outputDir, name));
+    }
+    await writeJson(join(outputDir, "visual-comparison.json"), success.visual);
     if (success.visual.components) {
-      await writeFile(
-        join(outputDir, "component-comparison.json"),
-        `${JSON.stringify(success.visual.components, null, 2)}\n`,
-        "utf8"
-      );
+      await writeJson(join(outputDir, "component-comparison.json"), success.visual.components);
       const componentDiffSource = join(success.renderDir, "../component-diff");
       const componentSummarySource = join(success.renderDir, "../components", "summary.json");
       await access(componentDiffSource);
@@ -2357,16 +2278,8 @@ export async function runConversion(inputPath, outputPath, options = {}) {
       nestedTextSuppressions,
       runtimeEvidence
     );
-    await writeFile(
-      join(outputDir, "compatibility-report.json"),
-      `${JSON.stringify(compatibility, null, 2)}\n`,
-      "utf8"
-    );
-    await writeFile(
-      join(outputDir, "editable-report.json"),
-      `${JSON.stringify(success.editability, null, 2)}\n`,
-      "utf8"
-    );
+    await writeJson(join(outputDir, "compatibility-report.json"), compatibility);
+    await writeJson(join(outputDir, "editable-report.json"), success.editability);
     await writeFile(
       join(outputDir, "editable-report.md"),
       editableMarkdown(success.editability),
@@ -2436,7 +2349,7 @@ export async function runConversion(inputPath, outputPath, options = {}) {
       "html-layout-report.json",
       "pptx-geometry-report.json",
       "structure-fidelity-report.json",
-  "source-content-audit.json",
+      "source-content-audit.json",
       "visual-comparison.json",
       ...(success.visual.components ? ["component-comparison.json"] : []),
       "component-regions.json",
@@ -2451,47 +2364,17 @@ export async function runConversion(inputPath, outputPath, options = {}) {
       reportPaths,
       designTokens
     });
-    await writeFile(
-      join(outputDir, "qa-report.json"),
-      `${JSON.stringify(qa, null, 2)}\n`,
-      "utf8"
-    );
+    await writeJson(join(outputDir, "qa-report.json"), qa);
     await writeFile(join(outputDir, "qa-report.md"), qaMarkdown(qa), "utf8");
-    await writeFile(
-      join(outputDir, "presentation-package.json"),
-      `${JSON.stringify(outputProtocol, null, 2)}\n`,
-      "utf8"
-    );
+    await writeJson(join(outputDir, "presentation-package.json"), outputProtocol);
     const artifactPaths = [
-      "final.pptx",
-      "slide-ir.json",
-      "deck.manifest.json",
-      "presentation-package.json",
-      "qa-report.json",
-      "qa-report.md",
-      "editable-report.json",
-      "editable-report.md",
-      "compatibility-report.json",
-      "fallback-ledger.json",
-      "font-report.json",
-      "contract-report.json",
-      "layout-safety-report.json",
-      "pptx-geometry-report.json",
-      "structure-fidelity-report.json",
-  "source-content-audit.json",
-      "visual-comparison.json",
-      ...(success.visual.components ? ["component-comparison.json", "component-regions.json"] : ["component-regions.json"]),
-      "html-layout-report.json",
-      "html-mobile-report.json",
+      ...REQUIRED_OUTPUT,
+      ...(success.visual.components ? ["component-comparison.json"] : []),
       ...(designTokens ? [designTokens] : [])
     ];
     await rename(pendingFinalPath, finalPath);
     const index = await buildOutputManifest(outputDir, artifactPaths);
-    await writeFile(
-      join(outputDir, "output-manifest.json"),
-      `${JSON.stringify(index, null, 2)}\n`,
-      "utf8"
-    );
+    await writeJson(join(outputDir, "output-manifest.json"), index);
     return {
       status: "passed",
       input: input.htmlPath,

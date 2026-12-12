@@ -169,6 +169,8 @@ describe("HTML -> editable PPTX visual proof", () => {
     { fixture: "complex", slides: 2, minimumLevel: 4, minimumCoverage: 0.95 }
   ])("runs the full generation, render, compare, and gate loop for $fixture", async ({ fixture, slides, minimumLevel, minimumCoverage }) => {
     const output = await mkdtemp(join(tmpdir(), `html-to-pptx-visual-${fixture}-`));
+    // Simulate a previous completed run without a second browser invocation.
+    await writeFile(join(output, "slide-ir.json"), "stale snapshot");
     const result = await runConversion(
       resolve(`examples/${fixture}/index.html`),
       output,
