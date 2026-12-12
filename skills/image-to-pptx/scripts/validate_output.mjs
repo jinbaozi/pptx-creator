@@ -24,16 +24,10 @@ function fail(code, message) {
   throw Object.assign(new Error(message), { code });
 }
 
-async function digest(path) {
-  return createHash("sha256").update(await readFile(path)).digest("hex");
-}
+const sha256 = data => createHash("sha256").update(data).digest("hex");
 
-async function readable(path, label) {
-  try {
-    await access(path);
-  } catch {
-    fail("E_CONTRACT", `${label} is missing: ${path}`);
-  }
+async function digest(path) {
+  return sha256(await readFile(path));
 }
 
 async function present(path) {
@@ -43,6 +37,17 @@ async function present(path) {
   } catch {
     return false;
   }
+}
+
+async function readable(path, label) {
+  if (!await present(path)) fail("E_CONTRACT", `${label} is missing: ${path}`);
+}
+
+async function checkedPng(path, hash, label, error) {
+  await readable(path, label);
+  const bytes = await readFile(path);
+  if (sha256(bytes) !== hash) fail("E_CONTRACT", error);
+  return pngDimensions(bytes, label);
 }
 
 function schemaCheck(validate, value, label) {
@@ -375,34 +380,29 @@ function boxIntersection(left, right) {
     * Math.max(0, Math.min(Number(left.y) + Number(left.h), Number(right.y) + Number(right.h)) - Math.max(Number(left.y), Number(right.y)));
 }
 
-function boxArea(box) {
-  return Math.max(0, Number(box?.w ?? 0)) * Math.max(0, Number(box?.h ?? 0));
-}
-
-async function assetTextOverlap(asset, textBoxes, root = null) {
-  const pageBox = asset?.pagePixelBox ?? {};
-  const origin = asset?.originPagePixelBox ?? {};
-  if (!(Number(origin.w) > 0) || !(Number(origin.h) > 0)) return { overlap: true, ratio: 1 };
-  const fallback = Math.max(0, ...textBoxes.map((box) => boxIntersection(pageBox, box) / Math.max(1, Math.min(boxArea(pageBox), boxArea(box)))));
-  if (!root || !textBoxes.length) return { overlap: fallback > 0, ratio: fallback };
+async function assetTextOverlap(asset, textBoxes, root) {
+  const pageBox = asset.pagePixelBox ?? {};
+  const origin = asset.originPagePixelBox ?? {};
+  if (!(Number(origin.w) > 0) || !(Number(origin.h) > 0)) return true;
+  const intersecting = textBoxes.filter(box => boxIntersection(pageBox, box) > 0);
+  if (!intersecting.length) return false;
+  // Overlapping rectangles require a verified alpha mask to prove separation.
+  if (!root) return true;
   let mask;
   try {
     const maskPath = local(root, asset.mask, `${asset.objectId}.mask`);
     const bytes = await readFile(maskPath);
-    if (await digest(maskPath) !== asset.maskDigest) return { overlap: fallback > 0, ratio: fallback };
+    if (sha256(bytes) !== asset.maskDigest) return true;
     mask = decodeMaskAlpha(bytes, asset.mask);
-    const origin = asset.originPagePixelBox ?? {};
     if (mask.width !== Math.max(1, Math.round(Number(origin.w)))
         || mask.height !== Math.max(1, Math.round(Number(origin.h)))) {
-      return { overlap: fallback > 0, ratio: fallback };
+      return true;
     }
   } catch {
-    return { overlap: fallback > 0, ratio: fallback };
+    return true;
   }
   const pageWidth = Number(pageBox.w);
   const pageHeight = Number(pageBox.h);
-  if (!(pageWidth > 0) || !(pageHeight > 0)) return { overlap: false, ratio: 0 };
-  let overlapArea = 0;
   for (let y = 0; y < mask.height; y += 1) {
     for (let x = 0; x < mask.width; x += 1) {
       if (mask.alpha[y * mask.width + x] < 128) continue;
@@ -412,36 +412,16 @@ async function assetTextOverlap(asset, textBoxes, root = null) {
         w: pageWidth / mask.width,
         h: pageHeight / mask.height
       };
-      overlapArea += Math.max(...textBoxes.map((box) => boxIntersection(cell, box)), 0);
+      if (intersecting.some(box => boxIntersection(cell, box) > 0)) return true;
     }
   }
-  const denominator = Math.max(1, Math.min(boxArea(pageBox), ...textBoxes.map(boxArea)));
-  return { overlap: overlapArea > 0, ratio: overlapArea / denominator };
+  return false;
 }
 
 function canonical(value) {
   if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
   if (value && typeof value === "object") {
     return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonical(value[key])}`).join(",")}}`;
-  }
-  return JSON.stringify(value);
-}
-
-function digestCanonical(value) {
-  if (Array.isArray(value)) return `[${value.map(digestCanonical).join(",")}]`;
-  if (value && typeof value === "object") {
-    return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${digestCanonical(value[key])}`).join(",")}}`;
-  }
-  if (typeof value === "number") {
-    if (!Number.isFinite(value)) return "null";
-    if (Object.is(value, -0)) return "0";
-    if (Number.isInteger(value) && Math.abs(value) < 1e21) return String(value);
-    const text = String(value);
-    if (/e/iu.test(text)) {
-      const [mantissa, exponent] = text.toLowerCase().split("e");
-      return `${mantissa}e${Number(exponent) >= 0 ? "+" : ""}${Number(exponent)}`;
-    }
-    return text;
   }
   return JSON.stringify(value);
 }
@@ -460,7 +440,7 @@ export function reconstructionGeometryDigest(objects, assets) {
     objects: [...objects].map((item) => Object.fromEntries(objectKeys.map((key) => [key, key === "id" ? String(item?.[key]) : key === "z" ? (item?.[key] ?? 0) : item?.[key] ?? null]))).sort((left, right) => left.id.localeCompare(right.id)),
     assets: [...assets].map((item) => Object.fromEntries(["objectId", "pagePixelBox", "originPagePixelBox", "asset", "mask", "assetDigest", "maskDigest", "sourceRef", "sourceDigest", "normalizedSourceDigest"].map((key) => [key, key === "objectId" ? String(item?.[key]) : item?.[key] ?? null]))).sort((left, right) => left.objectId.localeCompare(right.objectId))
   };
-  return createHash("sha256").update(digestCanonical(payload)).digest("hex");
+  return sha256(canonical(payload));
 }
 
 export async function reconstructionRepairSafety(slide, root = null) {
@@ -485,7 +465,7 @@ export async function reconstructionRepairSafety(slide, root = null) {
     const originBox = asset.originPagePixelBox ?? {};
     const baseline = ["x", "y", "w", "h"].every((key) => Math.abs(Number(pageBox[key]) - Number(originBox[key])) <= 1e-9);
     if (baseline && Number(ownership.rasterNativeOverlapPixels ?? 0) === 0) continue;
-    if ((await assetTextOverlap(asset, textBoxes, root)).overlap) overlapRefs.push(String(asset.objectId));
+    if (await assetTextOverlap(asset, textBoxes, root)) overlapRefs.push(String(asset.objectId));
   }
   const ownershipConflict = ownership.status === "failed"
     || Number(ownership.conflictPixels ?? 0) > 0
@@ -745,6 +725,16 @@ export async function validateReconstructionPlan(root, analysis) {
   if (canonical(report.provenance) !== canonical(expectedReportProvenance)) {
     fail("E_RECONSTRUCTION_PLAN", "reconstruction plan report provenance is not source-complete or planner-bound");
   }
+  // Multiple strategy candidates bind the same source files. Read and hash
+  // each once per validation, comparing the expected digest on every reference.
+  const hashes = new Map();
+  async function checkedDigest(path, label) {
+    if (!hashes.has(path)) {
+      await readable(path, label);
+      hashes.set(path, await digest(path));
+    }
+    return hashes.get(path);
+  }
   for (const [index, slide] of analysis.slides.entries()) {
     const page = slide.reconstructionPlan;
     const reportPage = report.pages[index];
@@ -779,19 +769,8 @@ export async function validateReconstructionPlan(root, analysis) {
     if (page.repairSafety.status !== "passed") {
       fail("E_RECONSTRUCTION_OWNERSHIP", `${slide.id} repair safety gate failed`);
     }
-    const pageTextBoxes = (slide.objects ?? [])
-      .filter((object) => object?.type === "text" && Number(object.confidence ?? 0) >= 0.7)
-      .map((object) => object?.renderBox ?? object?.pixelBox)
-      .filter(Boolean);
-    const assetOverlapById = new Map();
-    for (const asset of slide.ownershipReport?.assets ?? []) {
-      const pageBox = asset.pagePixelBox ?? {};
-      const originBox = asset.originPagePixelBox ?? {};
-      const baseline = ["x", "y", "w", "h"].every((key) => Math.abs(Number(pageBox[key]) - Number(originBox[key])) <= 1e-9);
-      assetOverlapById.set(String(asset.objectId), baseline && Number(slide.ownershipReport?.rasterNativeOverlapPixels ?? 0) === 0
-        ? { overlap: false, ratio: 0 }
-        : await assetTextOverlap(asset, pageTextBoxes, root));
-    }
+    // The page safety record was recomputed from these same assets and masks.
+    const overlapping = new Set(page.repairSafety.rasterNativeOverlapObjectRefs);
     const selectedObjects = (page.selectedObjectRefs ?? []).map(String);
     const selectedAssets = (page.selectedAssetRefs ?? []).map(String);
     if (new Set(selectedObjects).size !== selectedObjects.length || new Set(selectedAssets).size !== selectedAssets.length) {
@@ -911,8 +890,8 @@ export async function validateReconstructionPlan(root, analysis) {
             / Math.max(1, Number(slide.sizePx?.width) * Number(slide.sizePx?.height));
         if (gateMap.get("near-whole-slide-raster")?.passed !== (assetShare < Number(page.lossConfig?.nearWholeRasterShare))) fail("E_RECONSTRUCTION_PLAN", `${candidate.id} near-whole gate result is inconsistent`);
         if (gateMap.get("large-region-raster")?.passed !== (assetShare <= Number(page.lossConfig?.regionRasterMaxShare))) fail("E_RECONSTRUCTION_PLAN", `${candidate.id} large-region gate result is inconsistent`);
-        const overlap = Math.max(...candidateAssets.map((asset) => assetOverlapById.get(String(asset.objectId))?.ratio ?? 0), 0);
-        if (gateMap.get("raster-high-confidence-text-overlap")?.passed !== (overlap === 0)) fail("E_RECONSTRUCTION_PLAN", `${candidate.id} raster/text overlap gate result is inconsistent`);
+        const separated = candidateAssets.every(asset => !overlapping.has(String(asset.objectId)));
+        if (gateMap.get("raster-high-confidence-text-overlap")?.passed !== separated) fail("E_RECONSTRUCTION_PLAN", `${candidate.id} raster/text overlap gate result is inconsistent`);
         if (gateMap.get("native-image-decomposition")?.passed !== (candidate.strategy !== "native-all" || assignedAssets.length === 0)) fail("E_RECONSTRUCTION_PLAN", `${candidate.id} native-image decomposition gate result is inconsistent`);
         for (const ref of candidate.objectRefs) if (!objectById.has(String(ref))) fail("E_RECONSTRUCTION_PLAN", `${candidate.id} references missing object ${ref}`);
         for (const ref of candidate.assetRefs) {
@@ -920,9 +899,10 @@ export async function validateReconstructionPlan(root, analysis) {
           if (!asset) fail("E_RECONSTRUCTION_PLAN", `${candidate.id} references missing asset ${ref}`);
           const assetPath = local(root, asset.asset, `${candidate.id}.asset`);
           const maskPath = local(root, asset.mask, `${candidate.id}.mask`);
-          await readable(assetPath, `${candidate.id}.asset`);
-          await readable(maskPath, `${candidate.id}.mask`);
-          if (await digest(assetPath) !== asset.assetDigest || await digest(maskPath) !== asset.maskDigest) fail("E_RECONSTRUCTION_PLAN", `${candidate.id} asset provenance digest mismatch`);
+          if (await checkedDigest(assetPath, `${candidate.id}.asset`) !== asset.assetDigest
+              || await checkedDigest(maskPath, `${candidate.id}.mask`) !== asset.maskDigest) {
+            fail("E_RECONSTRUCTION_PLAN", `${candidate.id} asset provenance digest mismatch`);
+          }
           if (!sourceIds.has(String(asset.sourceRef))) fail("E_RECONSTRUCTION_PLAN", `${candidate.id} asset source is unbound`);
           const source = sourceById.get(String(asset.sourceRef));
           if (source?.normalizedSha256 && (asset.sourceDigest !== asset.normalizedSourceDigest || asset.normalizedSourceDigest !== source.normalizedSha256)) {
@@ -953,8 +933,7 @@ export async function validateReconstructionPlan(root, analysis) {
         for (const sourceRef of candidate.provenance?.sourceRefs ?? []) if (!sourceIds.has(String(sourceRef))) fail("E_RECONSTRUCTION_PLAN", `${candidate.id} provenance source is unbound`);
         for (const mask of candidate.maskRefs ?? []) {
           const maskPath = local(root, mask.path, `${candidate.id}.maskRef`);
-          await readable(maskPath, `${candidate.id}.maskRef`);
-          if (await digest(maskPath) !== mask.digest) fail("E_RECONSTRUCTION_PLAN", `${candidate.id} mask reference digest mismatch`);
+          if (await checkedDigest(maskPath, `${candidate.id}.maskRef`) !== mask.digest) fail("E_RECONSTRUCTION_PLAN", `${candidate.id} mask reference digest mismatch`);
         }
         const expectedClasses = [...new Set([
           ...assignedObjectRecords.map((object) => object?.type === "image" ? "raster_asset" : object?.type === "text" ? "native_text" : "native_shape"),
@@ -1083,9 +1062,7 @@ export async function validateOwnershipReport(report, root, slide, sourceRecords
     const item = classes[name];
     if (!item) fail("E_CONTRACT", `${slide.id} ownership class is missing: ${name}`);
     const path = local(root, item.path, `${slide.id}.ownership.${name}`);
-    await readable(path, `${slide.id}.ownership.${name}`);
-    if (await digest(path) !== item.maskDigest) fail("E_CONTRACT", `${slide.id} ownership mask digest mismatch: ${name}`);
-    const dimensions = pngDimensions(await readFile(path), item.path);
+    const dimensions = await checkedPng(path, item.maskDigest, item.path, `${slide.id} ownership mask digest mismatch: ${name}`);
     if (dimensions.width !== expectedWidth || dimensions.height !== expectedHeight) {
       fail("E_CONTRACT", `${slide.id} ownership mask dimensions mismatch: ${name}`);
     }
@@ -1094,12 +1071,8 @@ export async function validateOwnershipReport(report, root, slide, sourceRecords
   for (const asset of report.assets ?? []) {
     const assetPath = local(root, asset.asset, `${asset.objectId}.asset`);
     const maskPath = local(root, asset.mask, `${asset.objectId}.mask`);
-    await readable(assetPath, `${asset.objectId}.asset`);
-    await readable(maskPath, `${asset.objectId}.mask`);
-    if (await digest(assetPath) !== asset.assetDigest) fail("E_CONTRACT", `${asset.objectId} asset digest mismatch`);
-    if (await digest(maskPath) !== asset.maskDigest) fail("E_CONTRACT", `${asset.objectId} mask digest mismatch`);
-    const assetDimensions = pngDimensions(await readFile(assetPath), asset.asset);
-    const maskDimensions = pngDimensions(await readFile(maskPath), asset.mask);
+    const assetDimensions = await checkedPng(assetPath, asset.assetDigest, asset.asset, `${asset.objectId} asset digest mismatch`);
+    const maskDimensions = await checkedPng(maskPath, asset.maskDigest, asset.mask, `${asset.objectId} mask digest mismatch`);
     if (!asset.originPagePixelBox
         || Number(asset.originPagePixelBox.w) <= 0
         || Number(asset.originPagePixelBox.h) <= 0) {
@@ -1132,6 +1105,24 @@ export async function validateOwnershipReport(report, root, slide, sourceRecords
   }
 }
 
+function historyQuality(entry) {
+  const ownershipPassed = (entry.analysis.slides ?? []).every((slide) => {
+    const ownership = slide.ownershipReport;
+    return Boolean(ownership) && ownership.status === "passed"
+      && Number(ownership.conflictPixels ?? 0) === 0
+      && Number(ownership.rasterNativeOverlapPixels ?? 0) === 0
+      && Number(ownership.duplicateVisibleContent ?? 0) === 0
+      && Number(ownership.unassignedShare ?? 0) <= Number(ownership.unassignedBudget ?? 0);
+  });
+  return entry.visual.status === "passed"
+    && entry.editability.status === "passed"
+    && Number(entry.editability.level) >= 3
+    && Number.isFinite(Number(entry.editability.wholeSlideRasterCount))
+    && Number(entry.editability.wholeSlideRasterCount) === 0
+    && ownershipPassed
+    && (!Array.isArray(entry.render.fonts) || entry.render.fonts.every((font) => font?.status === "available"));
+}
+
 export async function validateOutput(outputDir) {
   const root = resolve(outputDir);
   const analysisPath = join(root, "analysis.json");
@@ -1143,10 +1134,13 @@ export async function validateOutput(outputDir) {
     readable(runPath, "run index")
   ]);
   let analysis;
+  let analysisHash;
   let qa;
   let run;
   try {
-    analysis = JSON.parse(await readFile(analysisPath, "utf8"));
+    const bytes = await readFile(analysisPath);
+    analysisHash = sha256(bytes);
+    analysis = JSON.parse(bytes.toString("utf8"));
     qa = JSON.parse(await readFile(qaPath, "utf8"));
     run = JSON.parse(await readFile(runPath, "utf8"));
   } catch (error) {
@@ -1160,10 +1154,10 @@ export async function validateOutput(outputDir) {
   const reconstructionPlanRef = analysis.reconstructionPlanRef;
   assertReconstructionPlanLineage(reconstructionPlanRef, qa.reconstructionPlanRef);
   await validateReconstructionPlan(root, analysis);
-  const repairSafetyPages = await Promise.all((analysis.slides ?? []).map(async (slide) => ({
-    slideId: String(slide.id),
-    ...(await reconstructionRepairSafety(slide, root))
-  })));
+  // validateReconstructionPlan already compared every page with a fresh safety calculation.
+  const repairSafetyPages = analysis.slides.map(slide => ({
+    slideId: String(slide.id), ...slide.reconstructionPlan.repairSafety
+  }));
   const expectedRepairSafety = {
     status: repairSafetyPages.every((page) => page.status === "passed") ? "passed" : "failed",
     report: "analysis.json",
@@ -1188,48 +1182,46 @@ export async function validateOutput(outputDir) {
     if (item.selectedForNextRound !== (index > 0)) {
       fail("E_REPAIR_HISTORY", "repair history selectedForNextRound state is inconsistent");
     }
-    const refs = [
-      [item.candidateRef, "candidate"],
-      [item.analysisRef, "analysis"],
-      [item.visualReportRef, "visual report"],
-      [item.renderReportRef, "render report"],
-      [item.editabilityReportRef, "editability report"],
-      [item.reconstructionPlanRef, "candidate reconstruction plan"]
-    ];
-    for (const [reference, label] of refs) {
+    const reports = {};
+    const selected = index === history.length - 1;
+    for (const [key, reference, label] of [
+      [null, item.candidateRef, "candidate"],
+      ["analysis", item.analysisRef, "analysis"],
+      ["visual", item.visualReportRef, "visual report"],
+      ["render", item.renderReportRef, "render report"],
+      ["editability", item.editabilityReportRef, "editability report"],
+      [null, item.reconstructionPlanRef, "candidate reconstruction plan"]
+    ]) {
       const path = local(root, reference.path, `${label} history reference`);
       await readable(path, label);
-      if (await digest(path) !== reference.sha256) fail("E_REPAIR_HISTORY", `${label} history digest mismatch`);
+      const bytes = await readFile(path);
+      if (sha256(bytes) !== reference.sha256) fail("E_REPAIR_HISTORY", `${label} history digest mismatch`);
+      if (!key) continue;
+      if (key === "analysis" && selected) {
+        // Reuse the verified published analysis only on byte-identical history.
+        if (reference.sha256 !== analysisHash) fail("E_REPAIR_HISTORY", "published analysis differs from final history analysis");
+        reports.analysis = analysis;
+      } else {
+        try {
+          reports[key] = JSON.parse(bytes.toString("utf8"));
+        } catch (error) {
+          fail("E_REPAIR_HISTORY", `repair history report is invalid JSON: ${error.message}`);
+        }
+      }
     }
-    let visualReport;
-    let candidateAnalysis;
-    let attemptRenderReport;
-    let editabilityReport;
-    try {
-      candidateAnalysis = JSON.parse(await readFile(local(root, item.analysisRef.path, "analysis history reference"), "utf8"));
-      visualReport = JSON.parse(await readFile(local(root, item.visualReportRef.path, "visual report history reference"), "utf8"));
-      attemptRenderReport = JSON.parse(await readFile(local(root, item.renderReportRef.path, "render report history reference"), "utf8"));
-      editabilityReport = JSON.parse(await readFile(local(root, item.editabilityReportRef.path, "editability report history reference"), "utf8"));
-    } catch (error) {
-      fail("E_REPAIR_HISTORY", `repair history report is invalid JSON: ${error.message}`);
-    }
+    const { analysis: candidateAnalysis, visual: visualReport, editability: editabilityReport } = reports;
     if (item.visualStatus !== visualReport.status || Number(item.editabilityLevel) !== Number(editabilityReport.level)) {
       fail("E_REPAIR_HISTORY", "repair history summary does not match attempt reports");
     }
-    schemaCheck(validateAnalysisSchema, candidateAnalysis, `repair history analysis attempt ${index}`);
+    if (!selected) schemaCheck(validateAnalysisSchema, candidateAnalysis, `repair history analysis attempt ${index}`);
     if (canonical(candidateAnalysis.reconstructionPlanRef) !== canonical(item.reconstructionPlanRef)) {
       fail("E_REPAIR_HISTORY", `attempt ${index} analysis and plan references differ`);
     }
-    await validateReconstructionPlan(root, candidateAnalysis);
-    for (const slide of candidateAnalysis.slides ?? []) {
-      await validateOwnershipReport(slide.ownershipReport, root, slide, candidateAnalysis.sources ?? []);
-    }
-    const candidatePlanPath = local(root, item.reconstructionPlanRef.path, "candidate reconstruction plan history reference");
-    let candidatePlan;
-    try {
-      candidatePlan = JSON.parse(await readFile(candidatePlanPath, "utf8"));
-    } catch (error) {
-      fail("E_REPAIR_HISTORY", `candidate reconstruction plan is invalid JSON: ${error.message}`);
+    if (!selected) {
+      await validateReconstructionPlan(root, candidateAnalysis);
+      for (const slide of candidateAnalysis.slides ?? []) {
+        await validateOwnershipReport(slide.ownershipReport, root, slide, candidateAnalysis.sources ?? []);
+      }
     }
     if (item.candidatePlanDigest && item.candidatePlanDigest !== item.reconstructionPlanRef.sha256) {
       fail("E_REPAIR_HISTORY", "candidate plan digest does not match its reference");
@@ -1245,7 +1237,7 @@ export async function validateOutput(outputDir) {
         if (await digest(path) !== reference.sha256) fail("E_REPAIR_HISTORY", `attempt ${index} beam evaluation digest mismatch`);
       }
     }
-    loadedHistory.push({ item, analysis: candidateAnalysis, visual: visualReport, editability: editabilityReport, render: attemptRenderReport, plan: candidatePlan });
+    loadedHistory.push({ item, ...reports });
   }
   const baseline = loadedHistory[0];
   const lastHistory = loadedHistory[loadedHistory.length - 1];
@@ -1260,16 +1252,11 @@ export async function validateOutput(outputDir) {
   if (await digest(publishedPptxPath) !== lastHistory.item.candidateRef.sha256) {
     fail("E_REPAIR_HISTORY", "published candidate PPTX is not the final history candidate");
   }
-  const publishedAnalysisPath = join(root, "analysis.json");
   const publishedVisualPath = join(root, "reports", "visual-report.json");
   const publishedEditabilityPath = join(root, "reports", "editability-report.json");
-  if (await digest(publishedAnalysisPath) !== lastHistory.item.analysisRef.sha256
-      || await digest(publishedVisualPath) !== lastHistory.item.visualReportRef.sha256
+  if (await digest(publishedVisualPath) !== lastHistory.item.visualReportRef.sha256
       || await digest(publishedEditabilityPath) !== lastHistory.item.editabilityReportRef.sha256) {
     fail("E_REPAIR_HISTORY", "published analysis/visual/editability reports are not the final history attempt");
-  }
-  if (canonical(analysis) !== canonical(lastHistory.analysis)) {
-    fail("E_REPAIR_HISTORY", "published analysis differs from final history analysis");
   }
   const publishedRenderPath = join(root, "reports", "render-report.json");
   try {
@@ -1281,23 +1268,8 @@ export async function validateOutput(outputDir) {
     if (error.code === "E_REPAIR_HISTORY") throw error;
     fail("E_REPAIR_HISTORY", `published render report is invalid: ${error.message}`);
   }
-  const baselineOwnershipPassed = (baseline.analysis.slides ?? []).every((slide) => {
-    const ownership = slide.ownershipReport;
-    return Boolean(ownership) && ownership.status === "passed"
-      && Number(ownership.conflictPixels ?? 0) === 0
-      && Number(ownership.rasterNativeOverlapPixels ?? 0) === 0
-      && Number(ownership.duplicateVisibleContent ?? 0) === 0
-      && Number(ownership.unassignedShare ?? 0) <= Number(ownership.unassignedBudget ?? 0);
-  });
-  const baselineQuality = baseline.visual.status === "passed"
-    && baseline.editability.status === "passed"
-    && Number(baseline.editability.level) >= 3
-    && Number.isFinite(Number(baseline.editability.wholeSlideRasterCount))
-    && Number(baseline.editability.wholeSlideRasterCount) === 0
-    && baselineOwnershipPassed
-    && (!Array.isArray(baseline.render.fonts) || baseline.render.fonts.every((font) => font?.status === "available"));
   if (baseline.item.actions.length !== 0 || baseline.item.beforeMetrics !== null || baseline.item.afterMetrics !== null
-      || baseline.item.stepAccepted !== false || baseline.item.finalQualityPassed !== baselineQuality
+      || baseline.item.stepAccepted !== false || baseline.item.finalQualityPassed !== historyQuality(baseline)
       || baseline.item.accepted !== baseline.item.stepAccepted) {
     fail("E_REPAIR_HISTORY", "baseline repair history semantics are invalid");
   }
@@ -1336,21 +1308,7 @@ export async function validateOutput(outputDir) {
     if (current.item.stepAccepted !== strict) fail("E_REPAIR_HISTORY", `attempt ${index} strict acceptance does not match measured evidence`);
     if (strict && current.item.rejectionReason !== null) fail("E_REPAIR_HISTORY", `attempt ${index} accepted step has a rejection reason`);
     if (!strict && !current.item.rejectionReason) fail("E_REPAIR_HISTORY", `attempt ${index} rejected step has no rejection reason`);
-    const ownershipPassed = (current.analysis.slides ?? []).every((slide) => {
-      const ownership = slide.ownershipReport;
-      return Boolean(ownership) && ownership.status === "passed"
-        && Number(ownership.conflictPixels ?? 0) === 0
-        && Number(ownership.rasterNativeOverlapPixels ?? 0) === 0
-        && Number(ownership.duplicateVisibleContent ?? 0) === 0
-        && Number(ownership.unassignedShare ?? 0) <= Number(ownership.unassignedBudget ?? 0);
-    });
-    if (current.item.finalQualityPassed !== (current.visual.status === "passed"
-      && current.editability.status === "passed"
-      && Number(current.editability.level) >= 3
-      && Number.isFinite(Number(current.editability.wholeSlideRasterCount))
-      && Number(current.editability.wholeSlideRasterCount) === 0
-      && ownershipPassed
-      && (!Array.isArray(current.render.fonts) || current.render.fonts.every((font) => font?.status === "available")))) {
+    if (current.item.finalQualityPassed !== historyQuality(current)) {
       fail("E_REPAIR_HISTORY", `attempt ${index} final quality status is inconsistent with reports`);
     }
   }
@@ -1514,9 +1472,7 @@ export async function validateOutput(outputDir) {
   const lineagePages = [];
   for (const page of lineage.preview.pages ?? []) {
     const pagePath = local(root, page.path, `preview lineage ${page.path}`);
-    await readable(pagePath, `preview page ${page.path}`);
-    if (await digest(pagePath) !== page.sha256) fail("E_CONTRACT", `preview page digest mismatch: ${page.path}`);
-    const dimensions = pngDimensions(await readFile(pagePath), page.path);
+    const dimensions = await checkedPng(pagePath, page.sha256, page.path, `preview page digest mismatch: ${page.path}`);
     if (dimensions.width !== requestedWidth || dimensions.height !== requestedHeight) {
       fail("E_RENDER_SIZE_MISMATCH", `${page.path} is ${dimensions.width}x${dimensions.height}; expected ${requestedWidth}x${requestedHeight}`);
     }
