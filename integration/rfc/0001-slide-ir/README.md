@@ -1,167 +1,83 @@
-# RFC 0001　统一 SlideIR 与三个独立技能
+# RFC 0001 · v3.0 的 SlideIR 与独立安装
 
-**[阶段四 · 最终验收](final-acceptance.md)**　｜　阶段二设计记录　｜　[阶段三首批实施](implementation.md)　｜　[文本渲染与 PPTX 联测](text-implementation.md)　｜　[04 · HTML 原生导出](html-implementation.md)　｜　[05 · 图片分层重建](image-implementation.md)　｜　2026-12-12　｜　[基准 69f7f693](https://github.com/jinbaozi/pptx-creator/tree/69f7f693ef927bab887d4e3c623e263b1456e82d)　｜　内部数据版本 1.0.0-draft.1
+三个技能使用同一套 SlideIR 数据结构，各自携带运行所需的文件。文本和图片可以独立生成演示包，HTML 转换器读取演示包后重新测量页面。运行时无需从仓库根目录或其他技能加载代码。
 
-**每个模块只维护一份源码，每个技能交付一份完整可执行目录。** 三条输入路径收敛到 SlideIR，HTML 与 PPTX 各保留一个渲染实现。共享模块在开发期复制到消费目录并校验摘要。用户端只安装选中的技能，保留原有 CLI、独立测试、资源来源、失败证据和可选的 presentation-package 1.0.0 交接。
+[最终验收](final-acceptance.md) · [数据契约](contract.md) · [设计与文风](design.md) · [验收标准](acceptance.md) · [原始提案与预算推导](https://github.com/jinbaozi/pptx-creator/blob/0a5aaafe026363f5d9e390ed081af8aa85d8b694/integration/rfc/0001-slide-ir/README.md)
 
-下文记录阶段二的设计与基准。模块接入情况以实施记录为准。行数、时延、质量阈值分列为实测值、预算与发布条件。
+## 数据在哪里交接
 
-| 决策 | 阶段一证据 | 本提案的约束 |
-|---|---|---|
-| 优先修复文字锚点与字体记录 | 图片正文偏移 82.10 px，四个修复候选均被拒绝 | 保留观测框，布局另存，字体只有一份有效样式。修复提交整个版本 |
-| 单独验证可见字形 | HTML 盒子最大误差 0.04203 px，数字仍下移 7 px | DOM、XML、字形和语义分别验收 |
-| 优先处理视觉验证成本 | 50 页 HTML 用时 82.252 s，比图 49.76 s，写 PPTX 0.31 s | 先对现有算法做等价向量化，再减少浏览器、回渲和压缩成本 |
-| 将批处理改为有界任务 | 20、50 页图片分析均在约 180 s 后退出 | 页级作业、限定并发、可恢复证据、整份交付原子发布 |
-| 发行副本计入减半目标 | 43,098 行，JS/Python 检出重复率 2.74% | 物理行上限 21,549，规划 21,300。不得扣除分发副本 |
+| 数据 | 版本 | 用途 |
+| --- | --- | --- |
+| `presentation-plan.json` | `2.0.0` | 文本技能读取经过审核的计划、来源和素材记录 |
+| [SlideIR](../../../skills/text-to-html/schemas/slide-ir.schema.json) | `1.0.0-draft.1` | 在技能内部记录画布、坐标、样式、对象、资源和修改关系 |
+| [presentation-package.json](../../protocol/presentation-package.schema.json) | `1.0.0` | 跨技能交接已通过检查的 HTML、资源及其摘要 |
 
-**配套文件**　[Schema](../../../skills/text-to-html/schemas/slide-ir.schema.json) · [数据语义](contract.md) · [发布与评测](acceptance.md) · [设计与文风](design.md) · [行数清单](inventory.csv) · [性能原表](baseline.csv) · [验证脚本](verify.mjs)
+公开命令接收原始输入或受支持的演示包。`slide-ir.json` 用于定位问题，不能直接提交给转换命令。接收端检查版本、验证状态、资源路径和摘要后，独立测量 DOM 和回渲结果。
 
-## 1　执行边界
+## 从输入到输出
 
-| 公开入口保持不变 | 解析与审查 | 内部流转 | 交付 |
-|---|---|---|---|
-| text-to-html / scripts/run-pipeline.mjs | 原文可先经 scaffold-plan.mjs 形成未获批计划。宿主确认内容、设计、权益，保留计划 2.0 和各级锁 | draft → 排版候选 → 浏览器实测 → resolved → HTML 渲染 | 离线 HTML、移动阅读版、讲者备注、预览、QA、协议包 |
-| html-to-pptx / scripts/convert.mjs | 单 HTML、目录或合规协议包 → 原生 DOM 测量与安全检查 | resolved → PPTX 能力判定 → 原生对象与局部降级 → 回渲 | 通过才生成 final.pptx，保留几何、结构、字体、可编辑性和差异报告 |
-| image-to-pptx / scripts/image-to-pptx.mjs | 单图、多图或目录 → OCR、分层、字形求解、重建计划 | resolved → 同一 PPTX 渲染器 → 图像专用验收 | 通过才发布。保留 doctor、可选 HTML 交接、离线识别与人工纠正 |
+| 路径 | 关键代码 | 可以核对的证据 |
+| --- | --- | --- |
+| 文本 → HTML | [计划解析](../../../skills/text-to-html/scripts/parsers/text/plan.mjs)、[主题](../../../skills/text-to-html/scripts/core/design-system/themes.json)、[文风](../../../skills/text-to-html/scripts/core/writing-styles/writing-policy.json)、[网页渲染](../../../skills/text-to-html/scripts/renderers/html/document.mjs) | 来源、审批、字数、网格和三种视口的预览 |
+| HTML → PPTX | [布局快照](../../../skills/html-to-pptx/scripts/parsers/html/slide-ir.mjs)、[原生对象映射](../../../skills/html-to-pptx/scripts/renderers/pptx/project.mjs) | 浏览器布局框、PPTX 几何、字体、局部图片和逐页差异 |
+| 图片 → PPTX | [识别与分层](../../../skills/image-to-pptx/scripts/analyze_images.py)、[图层快照](../../../skills/image-to-pptx/scripts/parsers/image/slide-ir.mjs)、[对象重建](../../../skills/image-to-pptx/scripts/renderers/pptx/image.mjs) | OCR 观测框、字形、掩码、像素归属和修改记录 |
 
-**不增加公开 IR 入口。** 宿主仍从三个命令进入。外部包严格按原协议验证，先校验版本、通过状态、资源边界及摘要再读取。跨包只交接原有 HTML、资源和协议字段。即使包里有调试 IR 也不得据此跳过接收端 DOM 测量或视觉 QA。旧清单、分析记录和产物报告从当前快照投影，禁止两个渲染器各自回读并修改清单。诊断用重放仍走原命令及其来源与安全校验。
+HTML 和图片共用 [PPTX 写入模块](../../../skills/html-to-pptx/scripts/renderers/pptx/package.mjs)。对象绑定和部分绘制逻辑各自保留。需要改写 XML 时，每批最多处理 4 页。最终 ZIP 以流写入临时文件后再重命名，前面的 PptxGenJS 步骤仍需整包内存。
 
-## 2　源码、发行与依赖
+HTML 导出的每次尝试保存在 `evidence/attempt-N/`。图片重建使用 `reports/attempt-N/`。排查文字移位时，先核对源字形和测量框，再对照本次快照、PPTX 对象和回渲。只比较布局框会漏掉字体替换造成的可见偏移。
 
-仓库根白名单只容纳现有三个技能、integration 验证工具与原有公共文件。下图是**阶段三目标**。所有运行目录都在技能内部。括号表示维护者或同步关系。
+## 修改共享文件
 
-```text
-integration/
-  protocol/presentation-package.schema.json
-  rfc/0001-slide-ir/                  本提案
-  scripts/                           打包、协议及独立性验证
-    check-source-copies.mjs           计划新增，仅开发期检查或显式同步
-  contracts/                         计划新增，源文件清单与摘要
-    copies.json
-  tests/                             协议、复制一致性、隔离和组合
-skills/
-  text-to-html/
-    scripts/
-      run-pipeline.mjs                原 CLI
-      core/ir/                        版本、单位、引用、冻结、修复事务（主）
-      core/design-system/             颜色、字体契约、网格、排版（主）
-      core/writing-styles/            文风规则与检查（仅此包）
-      parsers/text/                   宿主计划、事实、叙事、分页
-      renderers/html/                 静态 DOM、样式、资源、移动阅读
-      verify/                         品质检查、签核、证据
-    schemas/slide-ir.schema.json      内部 Schema（主）
-    assets/                           主题、版式、离线脚本与样式
-  html-to-pptx/
-    scripts/
-      convert.mjs
-      core/ir/                        同步
-      core/design-system/             同步单位无关的绘制与字体契约
-      parsers/html/                   沙箱、布局树、CSS、SVG、来源
-      renderers/pptx/                 原生对象、关系、媒体、OOXML（主）
-      verify/pptx/                    公共结构、回渲、视觉基础算法（主）
-      verify/html/                    DOM 对照、组件门禁、字体与 Office
-    schemas/slide-ir.schema.json      同步
-  image-to-pptx/
-    scripts/
-      image-to-pptx.mjs
-      core/ir/                        同步
-      core/design-system/             同步绘制与字体契约
-      parsers/image/                  OCR、分层、字形、来源、重建
-      renderers/pptx/                 同步
-      renderers/html/                 同步最小静态输出单元，用于可选协议包
-      verify/pptx/                    同步
-      verify/image/                   OCR、像素归属、区域质量、纠正
-    schemas/slide-ir.schema.json      同步
-```
+[复制清单](../../contracts/copies.json)记录六份文件的维护目录、接收方、依赖和 SHA-256。每份文件只在维护目录修改。
 
-每个包保留 SKILL.md、agents、许可证、锁文件、声明依赖、tests、references、examples、独立的协议 Schema 与校验器。目录仅展示新增边界，现有 design-systems、slide-archetypes、layout-archetypes、离线模型清单等仍按清单发包。SlideIR Schema 的主文件在契约获批时从 RFC 目录移入 text-to-html，RFC 留版本化链接和冻结摘要，不维护第二个可变版本。
+| 维护目录 | 文件 | 同步到 |
+| --- | --- | --- |
+| `skills/text-to-html` | `schemas/slide-ir.schema.json` 与 `scripts/core/ir/` 下的 `value.mjs`、`geometry.mjs`、`snapshot.mjs`、`repair.mjs` | 两个 PPTX 技能 |
+| `skills/html-to-pptx` | `scripts/renderers/pptx/package.mjs` | 图片技能 |
 
-### 2.1　同步规则
-
-1. 每个共享文件在 integration/contracts/copies.json 有一行，字段为相对源路径、目标包集合、相同包内相对路径、SHA-256、语言和依赖列表。文件归属唯一，源不得同时是其他条目的目标。IR 和设计基础来自文本包，PPTX 写入及其基础验证来自 HTML 包。按文件展开，禁止把完整技能复制到其他包。
-2. 开发者在主文件修改后显式运行同步。检查器只读取白名单中的普通文件，拒绝符号链接、硬链接替代、跨包运行时引用、大小写路径碰撞及目录逃逸。先预检所有目标与上次摘要，发现手改先报告差异，不能覆盖未归属修改。只写已声明目标，逐字节复制，使用临时文件和重命名，失败时阻断发布。源码、目标副本、摘要和锁文件随同一提交进入 Git。
-3. CI 只读重算闭包，检查目标无缺失、过期副本和私改。核心模块只向内依赖，不能引用解析器、扩展程序、浏览器、字体扫描器或其他 CLI。HTML 和 PPTX 渲染器互不导入。同步模块的相对导入树在每个包内路径相同，外部 npm、Python 和系统依赖必须在每个消费者分别声明。动态导入、Python 子进程与资源也必须纳入闭包。禁止启动时补拷、从网络拉核心、workspace 链接、后安装回仓库取文件。
-4. 三个源目录分别复制到空临时目录，仅安装各自锁定依赖并执行本地测试。构建 .skill 后再对解包目录重复，在禁用上级 node_modules、NODE_PATH、PYTHONPATH 及开发仓库访问的条件下运行。安装使用预热依赖缓存或允许的仓库，测试转换阶段禁止外网。破坏一份副本、移除依赖、注入越界路径都必须令检查失败。
-5. 既有协议 Schema 继续逐字节一致。校验器维持原路径及仓库已有的协议路径规范化检查，三技能间副本保持字节一致。内部 IR 版本、复制清单版本和公开协议版本各自演进。发布文件顺序、时间戳和权限固定，双构建比较 SHA-256。PPTX 内部随机 ID 等非语义差异另做规范化比较，不能改写交付件。
-
-**主要代价**　Git 会出现多份物理文件，审阅按主文件看差异，机器验证副本。相比新增外部运行包，此方案不依赖注册表或用户安装第四个组件。相比只在打包时拼装，此方案可直接复制 skills 下任一目录。根目录不承载可执行公共核心，无需放宽 AGENTS.md。
-
-### 2.2　运行时契约
-
-| 单元 | 输入 → 输出 | 责任边界 |
-|---|---|---|
-| parsers | 已验证输入与本地来源 → draft 或 resolved IR | 产生可追溯事实、观测布局和候选。禁止写 PPTX |
-| core/ir | 快照、资源索引、修改请求 → 新快照或结构化错误 | 校验、精度、引用、版本、锚点、不变量。纯计算 |
-| core/design-system | 主题、文案与实测字形 → 版式候选、样式、行框 | 只对创作页选版。复刻页必须尊重来源样式 |
-| core/writing-styles | 规范化可见文本与来源类别 → 规则命中、复核请求 | 不修改已批准事实，不调用模型 |
-| renderers | 已冻结快照与只读资产 → 临时候选及对象对应表 | 不纠正原数据，不自评通过 |
-| verify | 独立来源、候选实际 XML、回渲与约束 → 问题、指标、建议 | 不回写快照。只有编排层可启动下一轮 |
-| 技能本地编排 | 模式、预算、候选、验证 → 诊断或原子发布 | 维护退出码、工件绑定、失败清理、宿主签核 |
-
-## 3　代码消减预算
-
-**同口径合计 43,098 → 21,300 行，目标减少 21,798 行（50.58%），余量 249 行。** 这是资源分配上限，尚无实施结果。每个文件只归一个组，完整路径、行数和原始摘要见 [inventory.csv](inventory.csv)。[budget.json](budget.json) 为机器校验用预算。
-
-| 组 | 现状 | 上限 | 净减 | 合并或替代方案 | 删除前保留的证据 |
-|---|---:|---:|---:|---|---|
-| T1 | 4,324 | 2,200 | 2,124 | 合并计划遍历、引用检查、分页与主题求值，含 IR、CLI、文风新增成本 | 计划 2.0、锁、来源、资产权限、分页和审核撤销 |
-| T2 | 2,151 | 1,400 | 751 | 版式数据驱动同一 DOM 生成器，合并壳、图表预览和候选测量 | 所有版式、移动阅读、备注、打印与键盘 |
-| T3 | 2,230 | 1,300 | 930 | 统一 QA 发现、评分及证据序列化 | 三视口、失效重查、失败状态不得发布 |
-| H1 | 8,560 | 3,400 | 5,160 | 一份 DOM 布局快照，复用几何与样式访问，移除平行清单推断 | CSS、SVG、图层、变换、裁剪、显式标记和无标记输入 |
-| H2 | 2,228 | 1,300 | 928 | 单一对象访问器、关系表和补丁序列器 | 原生组合、图表工作簿、连接、备注、渐变与特殊文本 |
-| H3 | 3,077 | 1,350 | 1,727 | 统一字体目录与字形度量，拆开检查和修复依赖 | 字体可用性、缺字、换行、溢出和几何边界 |
-| H4 | 6,802 | 2,750 | 4,052 | 编排状态机、共用 OOXML 只读索引、回渲与指标，含 IR 副本 | 内容摘要、结构、Office、组件、CLI、各类失败报告 |
-| I1 | 5,868 | 3,000 | 2,868 | 共用标签图、区域统计、字形搜索与识别服务 | 离线模型、语种、OSD、低置信区域、人工校正、图层 |
-| I2 | 1,592 | 1,550 | 42 | 使用 H2 发行副本，预留静态 HTML 导出单元 | 图片包离线独立渲染、原生对象、HTML 再交接 |
-| I3 | 6,266 | 3,050 | 3,216 | 整合计划和修复状态，公共指标复用，保留独立验证 | 像素归属、候选安全、OCR、阈值、失败清理、诊断和副本 |
-
-按包上限分别为 4,900、8,800、7,600 行。共享代码在每个包重新计费。例如 H2 达到 1,300 行时，复制给 I2 后仅余 250 行给静态 HTML 子集及其适配。公共 IR、协议校验、渲染依赖和设计基础必须在各组中预扣，不能再设公共豁免池。
-
-**计数规则**　按 UTF-8 splitlines 计物理行，含空白、注释、网页脚本、CSS、校验工具和示例生成脚本。所有替代原逻辑的新文件、同步副本、内嵌脚本、可执行配置和新增专用生成器均计入，移到其他目录不能免计。声明式 Schema、纯主题数据、文档与测试按阶段一排除，同时另报数据量、非空行、源码唯一行、三包展开行与压缩包字节。变更第三方依赖必须披露承担的功能，不允许压行、打包混淆、测试缩减或改扩展名冲抵。新增目录若承接现有职责也回填原组。
-
-**风险最高的是 H1、H4、I3。** 先做一条包含多语言文本、裁剪和表格的纵向样例，检查闭包大小、剩余能力和预计超支。每次移除旧分支前比对公开行为、错误码、证据和实际回渲。任一关键能力缺失，保留旧分支并报告超支，不能把提案预算填成实绩。
-
-## 4　实施顺序与回退
-
-以下是下一阶段的原子提交计划。每行可再拆成只增测试、影子验证、切换、删除四个独立提交。影子验证只在集成环境执行，禁止增加用户可见的第二条路线。
-
-| 顺序 | 提交范围 | 合入条件 |
-|---|---|---|
-| 01 | core/ir、版本契约、同步检查、修复事务 | 三份夹具、负例、引用与哈希、独立目录和可复现打包通过 |
-| 02 | design-system 与 writing-styles | 原八套主题全保留，新增主题及四种文风的边界测试通过 |
-| 03 | text-to-html | 计划审批、版式、来源、离线包、三视口、组合交接验证通过 |
-| 04 | html-to-pptx | 先换采集与映射，再换原生输出和比对算法。严格组件、表格、图表、字体、SVG 和安全回归通过 |
-| 05 | image-to-pptx | 先锚点和字体事务，再标签图、OCR 与批处理。原单图失败样例转为通过，20/50 页完整验收，55 页合成集逐项复测 |
-| 06 | 删除旧路径及总复核 | 全部必要测试通过，三包独立、跨包交接、功能清单、物理行数及验收报告齐备 |
-
-每个提交保持公共命令可运行，每次删减前后跑相同相关测试。既有失败样例固定为阻断性回归目标，不改黄金数据。发布使用上一个已验证的三包摘要作为回退点，回退时恢复相应版本的完整包与锁文件，不复用新版本缓存或把失败件标为成功。真实语料、盲评或目标 Office 缺失时单列待验项。
-
-## 5　如何审查提案
-
-在当前分支的仓库根执行。校验器现已读取技能内的实现。核对阶段一全部源文件摘要时，在阶段二提交 dc59de9 的独立检出中另加 --check-source。
+在仓库根目录安装依赖。修改维护源后执行 `npm run sync:copies`，将维护源、同步副本和清单一同提交。只查看一致性时，运行 `npm run check:copies` 即可。
 
 ```bash
 npm ci
+npm run check:copies
 node integration/rfc/0001-slide-ir/verify.mjs
 npm run test:integration
 ```
 
-检查器验证 Schema 严格编译、[文本](examples/text.json)、[HTML](examples/html.json)、[图片](examples/image.json)夹具、选定跨字段反例、静态色对、四种风格 ID 与阈值、预算及基准摘要。它不会启动生产渲染、自动核准样例、验证字体文件真实性或证明性能目标。完整验收按 [acceptance.md](acceptance.md) 执行。
+[验证脚本](verify.mjs)检查 Schema、[文本](examples/text.json)、[HTML](examples/html.json)和[图片](examples/image.json)样例、跨字段约束、配色对比度、文风阈值与预算。检查通过只说明契约成立，渲染效果仍要对照实际输出。
 
-### 5.1　独立分发试验
+修改依赖、打包或交接协议后，另跑独立构建与组合测试。
 
-本次在临时目录放入同一份 SlideIR Schema，使用现有 packageV2Skills、verifyV2Skills 与独立性检查各构建并核验两轮。每轮将现有 skill-package.files.json 中的 schemas 目录一同打包，保留原协议副本不变。第二轮将已核验的展开内容分别复制到三个独立的临时目录，清空 NODE_PATH 和 PYTHONPATH，在本机已具备锁定 npm 缓存的条件下执行 npm ci --offline --ignore-scripts，再确认 Ajv 从当前包解析并严格编译 Schema。
+```bash
+npm run package:skills
+npm run verify:skills
+npm run test:composition
+```
 
-| 试验包 | 两次构建的 SHA-256 前 16 位 | 隔离验证 |
-|---|---|---|
-| text-to-html | 03d158547d536c44 | 3 / 3 |
-| html-to-pptx | 6e15415a708629bc | 3 / 3 |
-| image-to-pptx | 7b7248ed88691cc1 | 3 / 3 |
+[隔离安装检查](probe-packages.mjs)另需三个技能的 npm 缓存。它会比较两次构建的摘要，在独立目录里安装并测试每个技能。回退时恢复同一提交的完整技能目录、清单和锁文件，重新生成输出。
 
-在阶段二提交 dc59de9 运行 [probe-packages.mjs](probe-packages.mjs) 可复查当时的包，当前分支另会检查核心与包内单元测试，需根依赖及三包的本地 npm 缓存。完整摘要见 [试验记录](checks.txt)。试验包已清理，不作为发布物。此试验覆盖新增 Schema 的独立安装与验证，未移植产品模块，未测试新版 Python、浏览器、Office 或全链路渲染。
+## 已测结果与未达目标
 
-### 5.2　需要在阶段三锁定的决策
+2026 年 12 月 12 日在同一台主机上逐项运行公开命令。基线为 `69f7f69`，运行版本为 `5d303db`。以下为单次记录。
 
-- 选用提交同步副本，接受物理行和包大小成本，按模块验证无漂移。若三个完整独立包无法满足 21,549 行限制，必须公开不达标的分组和差额。
-- 采用 22 字与 15 字硬限制，保留来源明确的逐字内容。执行器不得为通过检查更改数字、删减事实或把来源标成已批准。
-- 原质量门槛保持阻断，新门槛先影子测量。架构切换、100 倍性能和高保真达标分别记账，不用一项替代另一项。
+| 项目 | 基线 | 当前实测 |
+| --- | ---: | ---: |
+| 50 页文本计划转 HTML | 22.717 秒 | 18.014 秒 |
+| 50 页 HTML 转 PPTX | 82.252 秒 | 19.919 秒 |
+| 同一张图重复输入 50 次 | 超时 | 37.852 秒，250 个可编辑文字框 |
+| HTML 单页文字最大偏移 | 7.00 px | 1.00 px |
+| 图片单页文字最大偏移 | 82.10 px | 1.00 px |
+| 生产代码物理行数 | 43,098 | 45,370 |
+
+重复图片共用 OCR 结果，每页独立建立掩码和对象。该耗时不能代表 50 张不同图片。55 张独立合成图在原尺寸、零修复条件下均未通过全部质量检查。候选文件中，560 个标注文字块有 390 个精确匹配。两份单页样例的整页 RGB SSIM 都未达到 0.98。
+
+代码量统计包含各技能的发行副本。原[分组预算](budget.json)为 21,300 行，减半上限为 21,549 行，实际超出上限 23,821 行。完整路径与原始摘要见[源码清单](inventory.csv)。
+
+[阶段一基准](baseline.csv) · [前后对照](final-benchmarks.csv) · [55 张图的逐项评分](final-images.csv) · [独立分发初测](checks.txt)
+
+## 实施记录
+
+- [核心与独立安装](implementation.md)记录快照、引用和副本同步。
+- [文本排版与交接](text-implementation.md)记录主题、文风和浏览器测量。
+- [HTML 原生导出](html-implementation.md)记录字形、表格、图表和局部检查。
+- [图片分层重建](image-implementation.md)记录 OCR、像素归属和字体求解。
